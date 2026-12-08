@@ -339,6 +339,10 @@ main { max-width: 1080px; margin: 0 auto; padding: 22px 16px 60px; }
   padding: 16px 18px; margin-bottom: 16px;
 }
 .rep-top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; align-items: center; margin-bottom: 12px; }
+.rep-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+@media (max-width: 780px) {
+  .rep-title-row { width: 100%; justify-content: space-between; }
+}
 .rep-side { font-size: 11.5px; font-weight: 800; padding: 3px 9px; border-radius: 999px; }
 .moves-code {
   font-family: Consolas, monospace; font-size: 12.5px;
@@ -453,7 +457,20 @@ main { max-width: 1080px; margin: 0 auto; padding: 22px 16px 60px; }
 .toast.show {
   opacity: 1;
   transform: translateY(0);
+  pointer-events: auto;
 }
+.toast-btn {
+  margin-left: 8px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: var(--green);
+  color: #052E16;
+  border: none;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.toast-btn:hover { background: #4ADE80; }
 
 /* Chart */
 .rating-chart-svg { width: 100%; height: auto; display: block; }
@@ -719,6 +736,14 @@ function showToast(msg) {
   el.classList.add("show");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove("show"), 2200);
+}
+
+function showUpdateToast() {
+  const el = document.getElementById("toast");
+  if (!el) return;
+  clearTimeout(toastTimer);
+  el.innerHTML = `✨ Nova versão pronta! <button class="toast-btn" onclick="window.location.reload()">Atualizar</button>`;
+  el.classList.add("show");
 }
 
 function copyText(text, successMsg) {
@@ -1244,15 +1269,17 @@ function buildOpeningCardInner(r) {
 
   return `
     <div class="rep-top">
-      <div>
-        <span class="rep-side" style="${badgeStyle}">${isW ? "♔ Brancas" : "♚ Pretas"}</span>
-        <strong style="margin-left:8px;font-size:16.5px">${esc(r.vs)}</strong>
+      <div class="rep-title-row">
+        <div>
+          <span class="rep-side" style="${badgeStyle}">${isW ? "♔ Brancas" : "♚ Pretas"}</span>
+          <strong style="margin-left:8px;font-size:16.5px">${esc(r.vs)}</strong>
+        </div>
+        <button class="icon-link-btn" title="Copiar link direto para esta abertura" onclick="copyShareLink({ tab: 'repertoire', rep: ${r.idx} }, 'Abertura')">🔗</button>
       </div>
       <div class="action-row">
         <a class="chesscom-btn" data-role="chesscom" href="${chesscomHref}" target="_blank" rel="noopener">♟️ Testar no Chess.com</a>
         <button class="mini-action-btn" data-role="copyfen" onclick="copyOpeningFen(${r.idx})">📋 FEN</button>
         <button class="mini-action-btn" data-role="copypgn" onclick="copyOpeningPgn(${r.idx})">📋 PGN</button>
-        <button class="icon-link-btn" title="Copiar link direto para esta abertura" onclick="copyShareLink({ tab: 'repertoire', rep: ${r.idx} }, 'Abertura')">🔗</button>
       </div>
     </div>
     <div class="rep-body">
@@ -1606,7 +1633,7 @@ if ("serviceWorker" in navigator && (window.location.protocol === "https:" || wi
         if (!nw) return;
         nw.addEventListener("statechange", () => {
           if (nw.state === "installed" && navigator.serviceWorker.controller) {
-            showToast("✨ Guia atualizado em cache offline!");
+            showUpdateToast();
           }
         });
       });
