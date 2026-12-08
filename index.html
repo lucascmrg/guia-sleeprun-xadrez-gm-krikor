@@ -351,12 +351,6 @@ main { max-width: 1080px; margin: 0 auto; padding: 22px 16px 60px; }
   gap: 18px;
   align-items: start;
 }
-@media (max-width: 780px) {
-  .rep-body { grid-template-columns: 1fr; }
-  .rep-board-col { max-width: 280px; margin: 0 auto; width: 100%; }
-  .kbd-hint { display: none; }
-  .swipe-hint { display: block; }
-}
 .rep-board-col { display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .board-swipe-wrap { touch-action: pan-y; user-select: none; -webkit-user-select: none; cursor: grab; }
 .board-swipe-wrap:active { cursor: grabbing; }
@@ -376,6 +370,17 @@ main { max-width: 1080px; margin: 0 auto; padding: 22px 16px 60px; }
 }
 .kbd-hint { font-size: 11px; color: var(--muted); text-align: center; }
 .swipe-hint { display: none; font-size: 11.5px; color: var(--muted); text-align: center; }
+@media (max-width: 780px) {
+  .rep-body { grid-template-columns: 1fr; }
+  .rep-board-col { max-width: 280px; margin: 0 auto; width: 100%; }
+  .kbd-hint { display: none; }
+  .swipe-hint { display: block; }
+}
+@media (max-width: 480px) {
+  .rep-top .chesscom-btn,
+  .rep-top .mini-action-btn { padding: 4px 8px; font-size: 11.3px; }
+  .rep-top .icon-link-btn { padding: 4px 7px; font-size: 11.3px; }
+}
 .move-strip { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; }
 .move-pill {
   padding: 4px 8px; border-radius: 6px;
@@ -1178,17 +1183,17 @@ function copyOpeningPgn(idx) {
   }
 }
 
-function onBoardTouchStart(ev, idx) {
-  if (!ev.touches || ev.touches.length !== 1) return;
-  SWIPE_STATE[idx] = { x: ev.touches[0].clientX, y: ev.touches[0].clientY };
+function onBoardPointerDown(ev, idx) {
+  if (ev.pointerType === "mouse" && ev.button !== 0) return;
+  SWIPE_STATE[idx] = { x: ev.clientX, y: ev.clientY, id: ev.pointerId };
 }
 
-function onBoardTouchEnd(ev, idx) {
+function onBoardPointerUp(ev, idx) {
   const start = SWIPE_STATE[idx];
   delete SWIPE_STATE[idx];
-  if (!start || !ev.changedTouches || !ev.changedTouches.length) return;
-  const dx = ev.changedTouches[0].clientX - start.x;
-  const dy = ev.changedTouches[0].clientY - start.y;
+  if (!start || (start.id !== undefined && ev.pointerId !== start.id)) return;
+  const dx = ev.clientX - start.x;
+  const dy = ev.clientY - start.y;
   if (Math.abs(dx) >= 36 && Math.abs(dx) > Math.abs(dy) * 1.25) {
     stepOpening(idx, dx < 0 ? 1 : -1);
   }
@@ -1252,7 +1257,7 @@ function buildOpeningCardInner(r) {
     </div>
     <div class="rep-body">
       <div class="rep-board-col">
-        <div class="board-swipe-wrap" data-role="board" ontouchstart="onBoardTouchStart(event, ${r.idx})" ontouchend="onBoardTouchEnd(event, ${r.idx})">${boardSvg}</div>
+        <div class="board-swipe-wrap" data-role="board" onpointerdown="onBoardPointerDown(event, ${r.idx})" onpointerup="onBoardPointerUp(event, ${r.idx})">${boardSvg}</div>
         <div class="board-ctrl-bar">
           <button class="bctrl-btn" data-role="btn-start" title="Início (Home)" onclick="jumpOpening(${r.idx}, 0)" ${st.ply === 0 ? "disabled" : ""}>⏮</button>
           <button class="bctrl-btn" data-role="btn-prev" title="Lance anterior (←)" onclick="stepOpening(${r.idx}, -1)" ${st.ply === 0 ? "disabled" : ""}>◀</button>
