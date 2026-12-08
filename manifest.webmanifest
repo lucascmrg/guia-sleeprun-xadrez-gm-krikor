@@ -1,0 +1,36 @@
+{
+  "name": "Guia Definitivo SleepRun S07 — GM Krikor",
+  "short_name": "Guia Krikor S07",
+  "description": "Os 104 episódios da SleepRun Temporada 7 (400 → 2118) com 48 tabuleiros interativos, checklists, 26 gatilhos e repertório prático.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#090F1E",
+  "theme_color": "#090F1E",
+  "lang": "pt-BR",
+  "categories": [
+    "education",
+    "games"
+  ],
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
