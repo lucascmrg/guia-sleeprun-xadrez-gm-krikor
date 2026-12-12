@@ -1060,6 +1060,8 @@ function selectSeason(seasonId, skipHashSync = false) {
   if (allBtn) allBtn.textContent = `Todos (${s.episodes_count})`;
   updateDocumentTitle();
   renderSeasonProfile();
+  renderTriggers();
+  renderRepertoire();
   renderSeasonBar();
   renderRatingCurve();
   renderEpisodes();
