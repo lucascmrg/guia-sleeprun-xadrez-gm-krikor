@@ -1,5 +1,5 @@
 /* Auto-generated Service Worker for Guia SleepRun S07 PWA */
-const CACHE_NAME = "krikor-s07-6743f5197c";
+const CACHE_NAME = "krikor-s07-caea19bdb7";
 const CORE_ASSETS = [
   "./",
   "./index.html",
@@ -9,6 +9,8 @@ const CORE_ASSETS = [
   "./icons/icon-192.png",
   "./icons/icon-512.png",
   "./icons/apple-touch-icon.png",
+  "./vendor/chess.min.js",
+  "./vendor/train.js",
 ];
 
 self.addEventListener("install", event => {

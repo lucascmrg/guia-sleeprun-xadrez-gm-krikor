@@ -1,0 +1,889 @@
+let currentTrainBand = "ALL";
+let currentTrainMode = "puzzle"; // "puzzle" | "repertoire"
+let activePuzzleId = null;
+let PUZZLE_STATE = null;
+let REPTRAIN_STATE = null;
+
+function collectPuzzleItems() {
+  const items = [];
+  for (const [key, d] of Object.entries(DATA.diagrams || {})) {
+    if (d.key_move) {
+      items.push({ id: "diagram:" + key, band: d.band, title: d.title, caption: d.caption, episodeLabel: d.episode_label, data: d });
+    }
+  }
+  (DATA.triggers || []).forEach(t => {
+    if (t.board && t.board.key_move) {
+      // id usa t.slug (derivado do título, estável mesmo se a ordem dos
+      // gatilhos mudar), nunca t.idx (posição no array).
+      items.push({ id: "trigger:" + t.slug, band: t.band, title: t.title, caption: t.board.caption, episodeLabel: t.episode_label, data: t.board });
+    }
+  });
+  for (const [key, pb] of Object.entries(DATA.pillarBoards || {})) {
+    if (pb.key_move) {
+      // id usa o slug do título do pilar, não a chave "<faixa>:<índice>" do
+      // dict (que muda se um pilar for inserido/removido/reordenado).
+      items.push({ id: "pillar:" + slugify(pb.title), band: key.split(":")[0], title: pb.title, caption: pb.caption, data: pb });
+    }
+  }
+  return items;
+}
+const PUZZLE_ITEMS = collectPuzzleItems();
+
+function renderInteractiveBoardSvg(chessInstance, flipped, selectedSq, legalTargets, feedbackSquares, size = 400, clickFn = "onPuzzleSquareClick") {
+  const sq = 40, pad = 16, total = 352;
+  let s = `<svg viewBox="0 0 352 352" width="${size}" height="${size}" class="chess-svg interactive-board" role="group" aria-label="Tabuleiro interativo, clique numa peça e depois no destino">`;
+  s += `<rect x="0" y="0" width="352" height="352" rx="10" fill="#0F172A" stroke="#2D3E5E" stroke-width="2"/>`;
+  s += `<g transform="translate(16,16)">`;
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const fill = (r + c) % 2 === 0 ? "#D6DEC3" : "#4E7D55";
+      s += `<rect x="${c * sq}" y="${r * sq}" width="${sq}" height="${sq}" fill="${fill}"/>`;
+    }
+  }
+  if (selectedSq) {
+    const [sx, sy] = sqToXY(selectedSq, sq, flipped);
+    s += `<rect x="${sx}" y="${sy}" width="${sq}" height="${sq}" fill="rgba(245,158,11,0.45)"/>`;
+  }
+  (legalTargets || []).forEach(tsq => {
+    const [tx, ty] = sqToXY(tsq, sq, flipped);
+    const occupied = chessInstance.get(tsq);
+    if (occupied) {
+      s += `<rect x="${(tx + 3).toFixed(1)}" y="${(ty + 3).toFixed(1)}" width="${sq - 6}" height="${sq - 6}" fill="none" stroke="rgba(56,189,248,0.85)" stroke-width="4"/>`;
+    } else {
+      s += `<circle cx="${tx + 20}" cy="${ty + 20}" r="7" fill="rgba(56,189,248,0.75)"/>`;
+    }
+  });
+  (feedbackSquares || []).forEach(([fsq, kind]) => {
+    const [fx, fy] = sqToXY(fsq, sq, flipped);
+    s += `<rect x="${fx}" y="${fy}" width="${sq}" height="${sq}" fill="${kind === "correct" ? "rgba(34,197,94,0.5)" : "rgba(239,68,68,0.5)"}"/>`;
+  });
+  for (let f = 0; f < 8; f++) {
+    for (let rk = 1; rk <= 8; rk++) {
+      const sqName = String.fromCharCode(97 + f) + rk;
+      const piece = chessInstance.get(sqName);
+      if (!piece) continue;
+      const [px, py] = sqToXY(sqName, sq, flipped);
+      s += `<use href="#p-${piece.color}${piece.type.toUpperCase()}" x="${px + 2}" y="${py + 2}" width="36" height="36"/>`;
+    }
+  }
+  for (let f = 0; f < 8; f++) {
+    for (let rk = 1; rk <= 8; rk++) {
+      const sqName = String.fromCharCode(97 + f) + rk;
+      const [x, y] = sqToXY(sqName, sq, flipped);
+      s += `<rect x="${x}" y="${y}" width="${sq}" height="${sq}" fill="transparent" class="board-sq-hit" tabindex="0" role="button" `
+        + `aria-label="Casa ${sqName}" data-sq="${sqName}" onclick="${clickFn}('${sqName}')" `
+        + `onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();${clickFn}('${sqName}')}"/>`;
+    }
+  }
+  s += `</g>`;
+  const files = flipped ? "hgfedcba" : "abcdefgh";
+  const ranks = flipped ? "12345678" : "87654321";
+  for (let i = 0; i < 8; i++) {
+    s += `<text x="${pad + i * sq + 20}" y="${total - 4}" text-anchor="middle" fill="#94A3B8" font-size="11" font-weight="600">${files[i]}</text>`;
+    s += `<text x="8" y="${pad + i * sq + 24}" text-anchor="middle" fill="#94A3B8" font-size="11" font-weight="600">${ranks[i]}</text>`;
+  }
+  s += `</svg>`;
+  return s;
+}
+
+function keyMoveSquares(item) {
+  try {
+    const tmp = new ChessJS.Chess(normalizeFen(item.data.fen));
+    const mv = tmp.move(item.data.key_move);
+    return mv ? { from: mv.from, to: mv.to } : null;
+  } catch {
+    return null;
+  }
+}
+
+function openPuzzle(itemId) {
+  const item = PUZZLE_ITEMS.find(p => p.id === itemId);
+  if (!item) return;
+  let chess;
+  try {
+    chess = new ChessJS.Chess(normalizeFen(item.data.fen));
+  } catch (e) {
+    console.error("openPuzzle: FEN inválido", e);
+    return;
+  }
+  activePuzzleId = itemId;
+  PUZZLE_STATE = {
+    itemId, chess, selected: null, legalTargets: [],
+    attempts: 0, maxAttempts: 3, solved: false, revealed: false,
+    hint: 0, pendingPromotion: null, feedback: null,
+    flipped: item.data.to_move === "b",
+  };
+  renderTrainPuzzlePanel();
+}
+
+function closePuzzle() {
+  activePuzzleId = null;
+  PUZZLE_STATE = null;
+  renderTrainPuzzlePanel();
+}
+
+function onPuzzleSquareClick(sqName) {
+  const st = PUZZLE_STATE;
+  if (!st || st.solved || st.revealed || st.pendingPromotion) return;
+  if (st.selected === sqName) {
+    st.selected = null;
+    st.legalTargets = [];
+    renderTrainPuzzlePanel();
+    return;
+  }
+  if (st.selected && st.legalTargets.includes(sqName)) {
+    attemptPuzzleMove(st.selected, sqName);
+    return;
+  }
+  const piece = st.chess.get(sqName);
+  if (piece && piece.color === st.chess.turn()) {
+    st.selected = sqName;
+    st.legalTargets = st.chess.moves({ square: sqName, verbose: true }).map(m => m.to);
+  } else {
+    st.selected = null;
+    st.legalTargets = [];
+  }
+  renderTrainPuzzlePanel();
+}
+
+function attemptPuzzleMove(from, to) {
+  const st = PUZZLE_STATE;
+  const candidates = st.chess.moves({ square: from, verbose: true }).filter(m => m.to === to);
+  if (!candidates.length) return;
+  if (candidates.length > 1) {
+    st.pendingPromotion = { from, to };
+    renderTrainPuzzlePanel();
+    return;
+  }
+  finishPuzzleMove(from, to, candidates[0].promotion);
+}
+
+function choosePromotion(piece) {
+  const st = PUZZLE_STATE;
+  if (!st || !st.pendingPromotion) return;
+  const { from, to } = st.pendingPromotion;
+  st.pendingPromotion = null;
+  finishPuzzleMove(from, to, piece);
+}
+
+function finishPuzzleMove(from, to, promotion) {
+  const st = PUZZLE_STATE;
+  const item = PUZZLE_ITEMS.find(p => p.id === st.itemId);
+  let mv = null;
+  try {
+    mv = st.chess.move({ from, to, promotion });
+  } catch {
+    mv = null;
+  }
+  st.selected = null;
+  st.legalTargets = [];
+  if (!mv) {
+    renderTrainPuzzlePanel();
+    return;
+  }
+  const accepted = [item.data.key_move, ...(item.data.accepted_moves || [])];
+  const engineOk = (item.data.stockfish_alts || []).find(a => a.san === mv.san && a.within_tolerance);
+  // Quando o objetivo do puzzle é dar mate (key_move termina em "#"), qualquer
+  // lance que também dê mate resolve — o aluno não precisa acertar a mesma
+  // casa de mate do Krikor/livro, só precisar entender a ideia e finalizar.
+  const isMateGoal = typeof item.data.key_move === "string" && item.data.key_move.endsWith("#");
+  const deliversMate = mv.san.endsWith("#");
+  if (accepted.includes(mv.san)) {
+    st.solved = true;
+    st.feedback = "correct";
+    srsRecordResult("puzzle:" + item.id, true);
+  } else if ((engineOk && mv.san !== item.data.key_move) || (isMateGoal && deliversMate)) {
+    // Não é o lance do Krikor/livro, mas a engine também aprova (ou é outro
+    // mate igualmente válido) — feedback positivo que ainda aponta o lance
+    // de referência.
+    st.solved = true;
+    st.feedback = "correct-alt";
+    srsRecordResult("puzzle:" + item.id, true);
+  } else {
+    st.chess.undo();
+    st.attempts++;
+    st.feedback = "wrong";
+    if (st.attempts >= st.maxAttempts) {
+      st.revealed = true;
+      srsRecordResult("puzzle:" + item.id, false);
+    }
+  }
+  renderTrainPuzzlePanel();
+}
+
+function revealPuzzle() {
+  if (!PUZZLE_STATE) return;
+  if (!PUZZLE_STATE.solved && !PUZZLE_STATE.revealed) {
+    const item = PUZZLE_ITEMS.find(p => p.id === PUZZLE_STATE.itemId);
+    if (item) srsRecordResult("puzzle:" + item.id, false);
+  }
+  PUZZLE_STATE.revealed = true;
+  renderTrainPuzzlePanel();
+}
+
+function usePuzzleHint() {
+  const st = PUZZLE_STATE;
+  if (!st || st.solved || st.revealed) return;
+  st.hint = Math.min(2, st.hint + 1);
+  renderTrainPuzzlePanel();
+}
+
+function renderTrainPuzzlePanel() {
+  const host = document.getElementById("trainPuzzlePanel");
+  if (!host) return;
+  host.innerHTML = (activePuzzleId && PUZZLE_STATE) ? renderPuzzlePlayer() : renderPuzzleList();
+}
+
+function renderPuzzleList() {
+  const qEl = document.getElementById("trainSearch");
+  const q = normSearch(qEl ? qEl.value : "");
+  const items = PUZZLE_ITEMS
+    .filter(it => currentTrainBand === "ALL" || it.band === currentTrainBand)
+    .filter(it => !q || normSearch(it.title).includes(q));
+  if (!items.length) return `<div class="card">Nenhuma posição encontrada para treinar.</div>`;
+  return `<div class="grid-2" style="align-items:start">` + items.map(it => `
+    <div class="card puzzle-card">
+      <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
+        <h4 style="margin:0">${esc(it.title)}</h4>
+        <span class="band-chip">${esc(it.band || "")}</span>
+      </div>
+      ${renderOriginBadge(it.data.move_source, it.episodeLabel, it.data.source_ep, it.data.match_url)}
+      <button class="btn btn-primary" style="margin-top:8px;display:block" onclick="openPuzzle('${it.id}')">🧩 Jogar</button>
+    </div>
+  `).join("") + `</div>`;
+}
+
+// Frase de atribuição do lance de referência, de acordo com move_source —
+// "O Krikor jogou X" só vale quando o lance é mesmo dele, confirmado.
+function moveSourceAttributionText(moveSource, move) {
+  const m = `<strong>${esc(move)}</strong>`;
+  if (moveSource === "theory") return `A teoria recomenda ${m}`;
+  if (moveSource === "illustrative") return `A lição deste exemplo é ${m}`;
+  if (moveSource === "krikor_idea") return `A ideia do Krikor aqui é ${m}`;
+  return `O Krikor jogou ${m}`;
+}
+
+function renderPuzzlePlayer() {
+  const st = PUZZLE_STATE;
+  const item = PUZZLE_ITEMS.find(p => p.id === st.itemId);
+  const sideLabel = st.chess.turn() === "w" ? "Vez das brancas" : "Vez das pretas";
+  const boardHtml = renderInteractiveBoardSvg(st.chess, st.flipped, st.selected, st.legalTargets, null, 400, "onPuzzleSquareClick");
+  let hintHtml = "";
+  if (!st.solved && !st.revealed && st.hint > 0) {
+    const sqs = keyMoveSquares(item);
+    if (sqs) {
+      hintHtml = `<div class="puzzle-hint-note">💡 Dica: a peça certa está em <strong>${esc(sqs.from)}</strong>`
+        + (st.hint >= 2 ? ` e o destino é <strong>${esc(sqs.to)}</strong>.` : ".") + `</div>`;
+    }
+  }
+  let feedbackHtml = "";
+  if (st.feedback === "correct-alt") {
+    feedbackHtml = `<div class="puzzle-feedback correct" aria-live="polite">✅ Boa! A engine também aprova esse lance. ${moveSourceAttributionText(item.data.move_source, item.data.key_move)} — ${esc(item.caption || "")}</div>`;
+  } else if (st.solved) {
+    feedbackHtml = `<div class="puzzle-feedback correct" aria-live="polite">✅ Isso! <strong>${esc(item.data.key_move)}</strong> é o lance. ${esc(item.caption || "")}</div>`;
+  } else if (st.revealed) {
+    feedbackHtml = `<div class="puzzle-feedback reveal" aria-live="polite">📖 ${moveSourceAttributionText(item.data.move_source, item.data.key_move)}. ${esc(item.caption || "")}</div>`;
+  } else if (st.feedback === "wrong") {
+    feedbackHtml = `<div class="puzzle-feedback wrong" aria-live="polite">❌ Não é esse. Tentativas restantes: ${st.maxAttempts - st.attempts}.</div>`;
+  }
+  let promoHtml = "";
+  if (st.pendingPromotion) {
+    promoHtml = `<div class="promo-picker" role="group" aria-label="Escolha a peça de promoção">
+      ${["q", "r", "b", "n"].map(p => `<button class="btn btn-ghost" onclick="choosePromotion('${p}')">${{ q: "Dama", r: "Torre", b: "Bispo", n: "Cavalo" }[p]}</button>`).join("")}
+    </div>`;
+  }
+  const canRetry = !st.solved && !st.revealed;
+  return `
+    <div class="card puzzle-player">
+      <button class="btn btn-ghost" onclick="closePuzzle()">← Voltar à lista</button>
+      <h3 style="margin:10px 0 4px">${esc(item.title)}</h3>
+      ${renderOriginBadge(item.data.move_source, item.episodeLabel, item.data.source_ep, item.data.match_url)}
+      <p style="margin:0 0 10px;color:#94A3B8;font-weight:700">${sideLabel} — encontre o lance</p>
+      <div class="puzzle-board-wrap">${boardHtml}</div>
+      ${hintHtml}
+      ${promoHtml}
+      ${feedbackHtml}
+      <div class="action-row" style="margin-top:10px">
+        ${canRetry ? `<button class="mini-action-btn" onclick="usePuzzleHint()" ${st.hint >= 2 ? "disabled" : ""}>💡 Dica</button>` : ""}
+        ${canRetry ? `<button class="mini-action-btn" onclick="revealPuzzle()">👁️ Revelar</button>` : ""}
+        ${(st.solved || st.revealed) ? `<button class="mini-action-btn" onclick="openPuzzle('${st.itemId}')">🔁 Tentar de novo</button>` : ""}
+      </div>
+    </div>
+  `;
+}
+
+/* ----- Treinar repertório ----- */
+
+function openRepertoireTrainer(repIdx) {
+  const rep = currentRepertoire.find(r => r.idx === repIdx);
+  if (!rep) return;
+  const board = boardOf(rep);
+  const userIsWhite = rep.side === "Brancas";
+  const chess = new ChessJS.Chess();
+  REPTRAIN_STATE = {
+    repIdx, chess, ply: 0, userIsWhite, flipped: !userIsWhite,
+    selected: null, legalTargets: [], mistakes: 0, done: false,
+    feedback: null, pendingPromotion: null, steps: board.steps,
+  };
+  renderTrainRepertoirePanel();
+  maybeAutoPlayOpponent();
+}
+
+function closeRepertoireTrainer() {
+  REPTRAIN_STATE = null;
+  renderTrainRepertoirePanel();
+}
+
+function restartRepertoireTrainer() {
+  if (!REPTRAIN_STATE) return;
+  openRepertoireTrainer(REPTRAIN_STATE.repIdx);
+}
+
+function srsKeyForRep(repIdx) {
+  const rep = currentRepertoire.find(r => r.idx === repIdx);
+  return rep ? "rep:" + rep.side + "|" + rep.vs : null;
+}
+
+function maybeAutoPlayOpponent() {
+  const st = REPTRAIN_STATE;
+  if (!st || st.done) return;
+  const nextPly = st.ply + 1;
+  if (nextPly >= st.steps.length) {
+    st.done = true;
+    const key = srsKeyForRep(st.repIdx);
+    if (key) srsRecordResult(key, st.mistakes === 0);
+    renderTrainRepertoirePanel();
+    return;
+  }
+  const isWhiteToMove = st.chess.turn() === "w";
+  const opponentToMove = isWhiteToMove !== st.userIsWhite;
+  if (!opponentToMove) return;
+  const step = st.steps[nextPly];
+  let mv = null;
+  try {
+    mv = st.chess.move({ from: step.from_sq, to: step.to_sq, promotion: "q" });
+  } catch {
+    mv = null;
+  }
+  if (mv) {
+    st.ply = nextPly;
+    if (st.ply === st.steps.length - 1) {
+      st.done = true;
+      const key = srsKeyForRep(st.repIdx);
+      if (key) srsRecordResult(key, st.mistakes === 0);
+    }
+  }
+  renderTrainRepertoirePanel();
+}
+
+function onRepSquareClick(sqName) {
+  const st = REPTRAIN_STATE;
+  if (!st || st.done || st.pendingPromotion) return;
+  const isWhiteToMove = st.chess.turn() === "w";
+  if (isWhiteToMove !== st.userIsWhite) return;
+  if (st.selected === sqName) {
+    st.selected = null;
+    st.legalTargets = [];
+    renderTrainRepertoirePanel();
+    return;
+  }
+  if (st.selected && st.legalTargets.includes(sqName)) {
+    attemptRepMove(st.selected, sqName);
+    return;
+  }
+  const piece = st.chess.get(sqName);
+  if (piece && piece.color === st.chess.turn()) {
+    st.selected = sqName;
+    st.legalTargets = st.chess.moves({ square: sqName, verbose: true }).map(m => m.to);
+  } else {
+    st.selected = null;
+    st.legalTargets = [];
+  }
+  renderTrainRepertoirePanel();
+}
+
+function attemptRepMove(from, to) {
+  const st = REPTRAIN_STATE;
+  const candidates = st.chess.moves({ square: from, verbose: true }).filter(m => m.to === to);
+  if (!candidates.length) return;
+  if (candidates.length > 1) {
+    st.pendingPromotion = { from, to };
+    renderTrainRepertoirePanel();
+    return;
+  }
+  finishRepMove(from, to, candidates[0].promotion);
+}
+
+function chooseRepPromotion(piece) {
+  const st = REPTRAIN_STATE;
+  if (!st || !st.pendingPromotion) return;
+  const { from, to } = st.pendingPromotion;
+  st.pendingPromotion = null;
+  finishRepMove(from, to, piece);
+}
+
+function finishRepMove(from, to, promotion) {
+  const st = REPTRAIN_STATE;
+  const nextStep = st.steps[st.ply + 1];
+  const isCorrect = Boolean(nextStep) && nextStep.from_sq === from && nextStep.to_sq === to;
+  st.selected = null;
+  st.legalTargets = [];
+  if (isCorrect) {
+    let mv = null;
+    try {
+      mv = st.chess.move({ from, to, promotion });
+    } catch {
+      mv = null;
+    }
+    if (mv) {
+      st.ply++;
+      st.feedback = null;
+      if (st.ply === st.steps.length - 1) {
+        st.done = true;
+        const key = srsKeyForRep(st.repIdx);
+        if (key) srsRecordResult(key, st.mistakes === 0);
+        renderTrainRepertoirePanel();
+        return;
+      }
+      renderTrainRepertoirePanel();
+      maybeAutoPlayOpponent();
+      return;
+    }
+  }
+  st.mistakes++;
+  st.feedback = { wrong: true, correctLabel: nextStep ? nextStep.label : "" };
+  renderTrainRepertoirePanel();
+}
+
+function renderTrainRepertoirePanel() {
+  const host = document.getElementById("trainRepertoirePanel");
+  if (!host) return;
+  host.innerHTML = REPTRAIN_STATE ? renderRepertoireTrainerPlayer() : renderRepertoireTrainerList();
+}
+
+function renderRepertoireTrainerList() {
+  const qEl = document.getElementById("trainSearch");
+  const q = normSearch(qEl ? qEl.value : "");
+  const list = currentRepertoire.filter(r => !q || (r._searchNorm || "").includes(q));
+  if (!list.length) return `<div class="card">Nenhuma linha de repertório encontrada.</div>`;
+  return `<div class="grid-2" style="align-items:start">` + list.map(r => `
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
+        <h4 style="margin:0">${esc(r.side)} vs ${esc(r.vs)}</h4>
+      </div>
+      <p style="margin:6px 0;color:#94A3B8;font-size:13px">${esc(r.plan || "")}</p>
+      <button class="btn btn-primary" onclick="openRepertoireTrainer(${r.idx})">♟️ Treinar esta linha</button>
+    </div>
+  `).join("") + `</div>`;
+}
+
+function renderRepertoireTrainerPlayer() {
+  const st = REPTRAIN_STATE;
+  const rep = currentRepertoire.find(r => r.idx === st.repIdx);
+  const boardHtml = renderInteractiveBoardSvg(st.chess, st.flipped, st.selected, st.legalTargets, null, 400, "onRepSquareClick");
+  let feedbackHtml = "";
+  if (st.feedback && st.feedback.wrong) {
+    feedbackHtml = `<div class="puzzle-feedback wrong" aria-live="polite">❌ Não é esse lance. O certo era <strong>${esc(st.feedback.correctLabel)}</strong>. Reinicie a linha para tentar de novo.</div>`;
+  } else if (st.done) {
+    feedbackHtml = `<div class="puzzle-feedback correct" aria-live="polite">✅ Linha concluída! ${st.mistakes === 0 ? "Sem erros — mandou bem!" : `${st.mistakes} erro(s) no caminho.`}</div>`;
+  }
+  let promoHtml = "";
+  if (st.pendingPromotion) {
+    promoHtml = `<div class="promo-picker" role="group" aria-label="Escolha a peça de promoção">
+      ${["q", "r", "b", "n"].map(p => `<button class="btn btn-ghost" onclick="chooseRepPromotion('${p}')">${{ q: "Dama", r: "Torre", b: "Bispo", n: "Cavalo" }[p]}</button>`).join("")}
+    </div>`;
+  }
+  return `
+    <div class="card puzzle-player">
+      <button class="btn btn-ghost" onclick="closeRepertoireTrainer()">← Voltar à lista</button>
+      <h3 style="margin:10px 0 4px">${esc(rep.side)} vs ${esc(rep.vs)}</h3>
+      <p style="margin:0 0 10px;color:#94A3B8;font-weight:700">Lance ${st.ply}/${st.steps.length - 1}${st.mistakes ? ` — ${st.mistakes} erro(s)` : ""}</p>
+      <div class="puzzle-board-wrap">${boardHtml}</div>
+      ${promoHtml}
+      ${feedbackHtml}
+      <div class="action-row" style="margin-top:10px">
+        <button class="mini-action-btn" onclick="restartRepertoireTrainer()">🔁 Reiniciar linha</button>
+      </div>
+    </div>
+  `;
+}
+
+const onTrainSearch = debounce(() => {
+  renderTrainPuzzlePanel();
+  renderTrainRepertoirePanel();
+}, 150);
+const trainSearchEl = document.getElementById("trainSearch");
+if (trainSearchEl) trainSearchEl.addEventListener("input", onTrainSearch);
+
+document.querySelectorAll("[data-trainband]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    currentTrainBand = btn.dataset.trainband;
+    document.querySelectorAll("[data-trainband]").forEach(b => b.classList.toggle("active", b === btn));
+    renderTrainPuzzlePanel();
+  });
+});
+
+document.querySelectorAll("[data-trainmode]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    currentTrainMode = btn.dataset.trainmode;
+    document.querySelectorAll("[data-trainmode]").forEach(b => {
+      b.classList.toggle("active", b === btn);
+      b.setAttribute("aria-selected", b === btn ? "true" : "false");
+    });
+    const puzzlePanel = document.getElementById("trainPuzzlePanel");
+    const repPanel = document.getElementById("trainRepertoirePanel");
+    const reviewPanel = document.getElementById("trainReviewPanel");
+    if (puzzlePanel) puzzlePanel.style.display = currentTrainMode === "puzzle" ? "" : "none";
+    if (repPanel) repPanel.style.display = currentTrainMode === "repertoire" ? "" : "none";
+    if (reviewPanel) {
+      reviewPanel.style.display = currentTrainMode === "review" ? "" : "none";
+      if (currentTrainMode === "review") renderTrainReviewPanel();
+    }
+  });
+});
+
+/* ===================== FASE 4: REPETIÇÃO ESPAÇADA (Leitner, 5 caixas) ===================== */
+
+const SRS_BOX_INTERVAL_DAYS = [1, 2, 4, 8, 16];
+const SRS_STORAGE_KEY = "krikor_srs_v1";
+const SRS_SCHEMA_VERSION = 1;
+const SRS_DEFAULT_DAILY_LIMIT = 20;
+const SRS_DEFAULT_NEW_LIMIT = 5;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// Lógica pura (sem DOM/localStorage/Date.now direto) — testável isoladamente
+// com uma data simulada: scripts/test_srs_scheduler.py chama estas funções.
+function srsNextState(prevBox, correct, now) {
+  const box = correct ? Math.min(5, (prevBox || 0) + 1) : 1;
+  const days = SRS_BOX_INTERVAL_DAYS[box - 1];
+  return { box, dueAt: now + days * DAY_MS };
+}
+
+function srsIsDue(entry, now) {
+  return !entry || typeof entry.dueAt !== "number" || entry.dueAt <= now;
+}
+
+// "Revisões": só itens com entrada no SRS (já estudados antes) e vencidos.
+// Itens nunca estudados NÃO entram aqui — ver srsSelectNewQueue.
+function srsSelectDueQueue(allKeys, items, now, limit) {
+  return allKeys
+    .filter(k => items[k])
+    .map(k => ({ key: k, entry: items[k] }))
+    .filter(x => srsIsDue(x.entry, now))
+    .sort((a, b) => a.entry.dueAt - b.entry.dueAt)
+    .slice(0, limit)
+    .map(x => x.key);
+}
+
+// "Novos": itens sem nenhuma entrada no SRS ainda, com limite diário próprio
+// (separado do limite de revisões) para não afogar o usuário no 1º dia.
+function srsSelectNewQueue(allKeys, items, limit) {
+  return allKeys.filter(k => !items[k]).slice(0, limit);
+}
+
+// Converte chaves antigas (instáveis: índice no array) para as novas (id
+// estável, derivado do slug do título) — roda uma vez por load, usando o
+// DATA.triggers/DATA.pillarBoards atuais para resolver a posição antiga.
+// Só funciona corretamente se a conversão rodar antes de qualquer reordenação
+// posterior dos dados; depois disso as chaves já são estáveis por construção.
+const LEGACY_TRIGGER_KEY_RE = /^puzzle:trigger:(\d+)$/;
+const LEGACY_PILLAR_KEY_RE = /^puzzle:pillar:((?:400-800|800-1200|1200-1600|1600-2000\+):\d+)$/;
+
+function srsMigrateLegacyKeys(items) {
+  let changed = false;
+  const out = {};
+  for (const [key, entry] of Object.entries(items)) {
+    let newKey = key;
+    const tm = key.match(LEGACY_TRIGGER_KEY_RE);
+    if (tm) {
+      const t = (DATA.triggers || [])[Number(tm[1])];
+      if (t && t.slug) newKey = "puzzle:trigger:" + t.slug;
+    }
+    const pm = key.match(LEGACY_PILLAR_KEY_RE);
+    if (pm) {
+      const pb = (DATA.pillarBoards || {})[pm[1]];
+      if (pb && pb.title) newKey = "puzzle:pillar:" + slugify(pb.title);
+    }
+    if (newKey !== key) changed = true;
+    // Em caso de colisão rara pós-migração, mantém a entrada mais avançada.
+    if (!out[newKey] || (entry.box || 0) > (out[newKey].box || 0)) {
+      out[newKey] = entry;
+    }
+  }
+  return { items: out, changed };
+}
+
+function loadSrsState() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SRS_STORAGE_KEY) || "null");
+    if (raw && raw.version === SRS_SCHEMA_VERSION && raw.items && typeof raw.items === "object") {
+      const { items, changed } = srsMigrateLegacyKeys(raw.items);
+      const state = {
+        version: SRS_SCHEMA_VERSION, items,
+        dailyLimit: raw.dailyLimit || SRS_DEFAULT_DAILY_LIMIT,
+        newDailyLimit: raw.newDailyLimit || SRS_DEFAULT_NEW_LIMIT,
+      };
+      if (changed) saveSrsState(state);
+      return state;
+    }
+  } catch {
+    // ignora estado corrompido, começa do zero
+  }
+  return { version: SRS_SCHEMA_VERSION, items: {}, dailyLimit: SRS_DEFAULT_DAILY_LIMIT, newDailyLimit: SRS_DEFAULT_NEW_LIMIT };
+}
+
+function saveSrsState(state) {
+  try {
+    localStorage.setItem(SRS_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // localStorage indisponível (modo privado, quota) — progresso não persiste, sem travar a UI
+  }
+}
+
+function srsRecordResult(key, correct, now = Date.now()) {
+  const state = loadSrsState();
+  const prevBox = (state.items[key] && state.items[key].box) || 0;
+  state.items[key] = srsNextState(prevBox, correct, now);
+  saveSrsState(state);
+}
+
+function srsGetDailyLimit() {
+  return loadSrsState().dailyLimit || SRS_DEFAULT_DAILY_LIMIT;
+}
+
+function srsSetDailyLimit(n) {
+  const state = loadSrsState();
+  state.dailyLimit = Math.max(1, Math.min(200, Number(n) || SRS_DEFAULT_DAILY_LIMIT));
+  saveSrsState(state);
+}
+
+function srsGetNewDailyLimit() {
+  return loadSrsState().newDailyLimit || SRS_DEFAULT_NEW_LIMIT;
+}
+
+function srsSetNewDailyLimit(n) {
+  const state = loadSrsState();
+  state.newDailyLimit = Math.max(0, Math.min(200, Number(n) || SRS_DEFAULT_NEW_LIMIT));
+  saveSrsState(state);
+}
+
+function srsExport() {
+  return JSON.stringify(loadSrsState(), null, 2);
+}
+
+function srsImport(jsonText) {
+  try {
+    const parsed = JSON.parse(jsonText);
+    if (!parsed || typeof parsed !== "object" || typeof parsed.items !== "object") {
+      throw new Error("formato inválido");
+    }
+    saveSrsState({
+      version: SRS_SCHEMA_VERSION, items: parsed.items,
+      dailyLimit: parsed.dailyLimit || SRS_DEFAULT_DAILY_LIMIT,
+      newDailyLimit: parsed.newDailyLimit || SRS_DEFAULT_NEW_LIMIT,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function srsReset() {
+  try {
+    localStorage.removeItem(SRS_STORAGE_KEY);
+  } catch {
+    // nada a fazer se localStorage estiver indisponível
+  }
+}
+
+// Entram na revisão: itens de "Encontre o lance", linhas de repertório e os
+// gatilhos de texto (flashcards da aba "Gatilhos do Krikor").
+function srsAllItemKeys() {
+  const keys = [];
+  PUZZLE_ITEMS.forEach(it => keys.push("puzzle:" + it.id));
+  (currentRepertoire || []).forEach(r => keys.push("rep:" + r.side + "|" + r.vs));
+  (DATA.triggers || []).forEach(t => keys.push("trigger:" + t.slug));
+  return keys;
+}
+
+let REVIEW_QUEUE = [];
+let REVIEW_POS = 0;
+
+function srsTitleForKey(key) {
+  if (key.startsWith("puzzle:")) {
+    const id = key.slice("puzzle:".length);
+    const it = PUZZLE_ITEMS.find(p => p.id === id);
+    return it ? `🧩 ${it.title}` : key;
+  }
+  if (key.startsWith("rep:")) {
+    const [side, vs] = key.slice("rep:".length).split("|");
+    return `♟️ ${side} vs ${vs}`;
+  }
+  if (key.startsWith("trigger:")) {
+    const slug = key.slice("trigger:".length);
+    const t = (DATA.triggers || []).find(x => x.slug === slug);
+    return t ? `💬 "${t.title}"` : key;
+  }
+  return key;
+}
+
+function renderTrainReviewPanel() {
+  const host = document.getElementById("trainReviewPanel");
+  if (!host) return;
+  if (REVIEW_QUEUE.length && REVIEW_POS < REVIEW_QUEUE.length) {
+    host.innerHTML = renderReviewPlayer();
+    return;
+  }
+  const state = loadSrsState();
+  const now = Date.now();
+  const allKeys = srsAllItemKeys();
+  const reviewTotal = allKeys.filter(k => state.items[k] && srsIsDue(state.items[k], now)).length;
+  const newTotal = allKeys.filter(k => !state.items[k]).length;
+  const limit = srsGetDailyLimit();
+  const newLimit = srsGetNewDailyLimit();
+  const reviewToday = Math.min(reviewTotal, limit);
+  const newToday = Math.min(newTotal, newLimit);
+  const finishedMsg = REVIEW_QUEUE.length ? `<p class="puzzle-feedback correct" aria-live="polite">✅ Revisão de hoje concluída!</p>` : "";
+  host.innerHTML = `
+    <div class="card">
+      ${finishedMsg}
+      <p style="margin:0 0 10px;color:#CBD5E1">📅 <strong>${reviewToday}</strong> revisões + <strong>${newToday}</strong> novos hoje (de ${reviewTotal} revisões e ${newTotal} novos no total).</p>
+      <div class="action-row" style="margin-bottom:12px;flex-wrap:wrap">
+        <label style="display:flex;align-items:center;gap:6px;color:#94A3B8;font-size:13px">
+          Limite de revisões/dia:
+          <input id="srsLimitInput" type="number" min="1" max="200" value="${limit}" style="width:64px" onchange="srsSetDailyLimit(this.value); renderTrainReviewPanel()"/>
+        </label>
+        <label style="display:flex;align-items:center;gap:6px;color:#94A3B8;font-size:13px">
+          Novos itens/dia:
+          <input id="srsNewLimitInput" type="number" min="0" max="200" value="${newLimit}" style="width:64px" onchange="srsSetNewDailyLimit(this.value); renderTrainReviewPanel()"/>
+        </label>
+      </div>
+      <button class="btn btn-primary" ${(reviewToday + newToday) ? "" : "disabled"} onclick="startSrsReview()">▶ Começar revisão (${reviewToday + newToday})</button>
+      <div class="action-row" style="margin-top:14px">
+        <button class="mini-action-btn" onclick="downloadSrsExport()">⬇️ Exportar progresso</button>
+        <label class="mini-action-btn" style="cursor:pointer">⬆️ Importar progresso<input id="srsImportInput" type="file" accept="application/json" style="display:none" onchange="handleSrsImport(this.files[0])"/></label>
+        <button class="mini-action-btn" onclick="confirmSrsReset()">🗑️ Zerar progresso</button>
+      </div>
+    </div>
+  `;
+}
+
+function startSrsReview() {
+  const state = loadSrsState();
+  const now = Date.now();
+  const allKeys = srsAllItemKeys();
+  const reviewKeys = srsSelectDueQueue(allKeys, state.items, now, srsGetDailyLimit());
+  const newKeys = srsSelectNewQueue(allKeys, state.items, srsGetNewDailyLimit());
+  REVIEW_QUEUE = reviewKeys.concat(newKeys);
+  REVIEW_POS = 0;
+  // Começa cada item de uma sessão de revisão do zero, mesmo que o usuário já
+  // estivesse com esse mesmo puzzle/linha aberto fora do fluxo de revisão.
+  PUZZLE_STATE = null;
+  activePuzzleId = null;
+  REPTRAIN_STATE = null;
+  REVIEW_TRIGGER_REVEALED = false;
+  renderTrainReviewPanel();
+}
+
+function srsReviewAdvance() {
+  REVIEW_POS++;
+  PUZZLE_STATE = null;
+  activePuzzleId = null;
+  REPTRAIN_STATE = null;
+  renderTrainReviewPanel();
+}
+
+function renderReviewPlayer() {
+  const key = REVIEW_QUEUE[REVIEW_POS];
+  const remaining = REVIEW_QUEUE.length - REVIEW_POS;
+  const header = `<p style="margin:0 0 10px;color:#94A3B8;font-size:13px">📅 Revisão de hoje — ${remaining} restante(s)</p>`;
+  if (key.startsWith("puzzle:")) {
+    const id = key.slice("puzzle:".length);
+    if (activePuzzleId !== id) {
+      openPuzzle(id);
+    }
+    const st = PUZZLE_STATE;
+    const body = renderPuzzlePlayer();
+    const nextBtn = (st && (st.solved || st.revealed))
+      ? `<button class="btn btn-primary" style="margin-top:10px" onclick="srsReviewAdvance()">➡️ Próximo</button>` : "";
+    return header + body + nextBtn;
+  }
+  if (key.startsWith("rep:")) {
+    const [side, vs] = key.slice("rep:".length).split("|");
+    const rep = currentRepertoire.find(r => r.side === side && r.vs === vs);
+    if (!rep) return header + `<div class="card">Linha de repertório não encontrada nesta temporada. <button class="btn btn-ghost" onclick="srsReviewAdvance()">➡️ Pular</button></div>`;
+    if (!REPTRAIN_STATE || REPTRAIN_STATE.repIdx !== rep.idx) {
+      openRepertoireTrainer(rep.idx);
+    }
+    const st = REPTRAIN_STATE;
+    const body = renderRepertoireTrainerPlayer();
+    const nextBtn = (st && st.done)
+      ? `<button class="btn btn-primary" style="margin-top:10px" onclick="srsReviewAdvance()">➡️ Próximo</button>` : "";
+    return header + body + nextBtn;
+  }
+  if (key.startsWith("trigger:")) {
+    return header + renderTriggerReviewCard(key.slice("trigger:".length));
+  }
+  return header + `<div class="card">Item desconhecido. <button class="btn btn-ghost" onclick="srsReviewAdvance()">➡️ Pular</button></div>`;
+}
+
+let REVIEW_TRIGGER_REVEALED = false;
+
+function renderTriggerReviewCard(slug) {
+  const t = (DATA.triggers || []).find(x => x.slug === slug);
+  if (!t) return `<div class="card">Gatilho não encontrado. <button class="btn btn-ghost" onclick="srsReviewAdvance()">➡️ Pular</button></div>`;
+  const revealHtml = REVIEW_TRIGGER_REVEALED
+    ? `<div class="flash-desc" style="display:block;margin-top:10px">${esc(t.desc)}</div>
+       <div class="action-row" style="margin-top:12px">
+         <button class="btn btn-primary" onclick="answerTriggerReview(true)">✅ Lembrei</button>
+         <button class="btn btn-ghost" onclick="answerTriggerReview(false)">❌ Esqueci</button>
+       </div>`
+    : `<button class="btn btn-ghost" style="margin-top:10px" onclick="REVIEW_TRIGGER_REVEALED = true; renderTrainReviewPanel()">👆 Revelar</button>`;
+  return `
+    <div class="card">
+      <div class="flash-title">"${esc(t.title)}"</div>
+      ${revealHtml}
+    </div>
+  `;
+}
+
+function answerTriggerReview(remembered) {
+  const key = REVIEW_QUEUE[REVIEW_POS];
+  const slug = key.slice("trigger:".length);
+  srsRecordResult("trigger:" + slug, remembered);
+  REVIEW_TRIGGER_REVEALED = false;
+  srsReviewAdvance();
+}
+
+function downloadSrsExport() {
+  const blob = new Blob([srsExport()], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "krikor_progresso_revisao.json";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  showToast("Progresso exportado.");
+}
+
+function handleSrsImport(file) {
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const ok = srsImport(String(reader.result || ""));
+    showToast(ok ? "Progresso importado." : "Arquivo inválido — nada foi alterado.");
+    renderTrainReviewPanel();
+  };
+  reader.readAsText(file);
+}
+
+function confirmSrsReset() {
+  if (!confirm("Zerar todo o progresso de revisão salvo neste dispositivo? Essa ação não pode ser desfeita.")) return;
+  srsReset();
+  REVIEW_QUEUE = [];
+  REVIEW_POS = 0;
+  renderTrainReviewPanel();
+  showToast("Progresso de revisão zerado.");
+}
