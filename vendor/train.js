@@ -581,6 +581,29 @@ function srsSelectNewQueue(allKeys, items, limit) {
   return allKeys.filter(k => !items[k]).slice(0, limit);
 }
 
+// Data (AAAA-MM-DD, UTC -- determinístico para testes com data simulada)
+// usada para saber se o contador de "novos" introduzidos hoje já zerou.
+function srsTodayDateStr(now) {
+  return new Date(now).toISOString().slice(0, 10);
+}
+
+// Quanto do limite diário de "novos" ainda resta hoje, dado o que já foi
+// introduzido. Zera sozinho quando o dia (UTC) muda.
+function srsRemainingNewBudget(state, now, limit) {
+  const today = srsTodayDateStr(now);
+  const introducedToday = state.newIntroducedOn === today ? (state.newIntroducedCount || 0) : 0;
+  return Math.max(0, limit - introducedToday);
+}
+
+// Registra que `count` itens novos foram introduzidos agora -- soma ao
+// contador de hoje, ou reinicia se o dia (UTC) mudou desde o último registro.
+function srsRecordNewIntroduced(state, now, count) {
+  const today = srsTodayDateStr(now);
+  const introducedToday = state.newIntroducedOn === today ? (state.newIntroducedCount || 0) : 0;
+  state.newIntroducedOn = today;
+  state.newIntroducedCount = introducedToday + count;
+}
+
 // Converte chaves antigas (instáveis: índice no array) para as novas (id
 // estável, derivado do slug do título) — roda uma vez por load, usando o
 // DATA.triggers/DATA.pillarBoards atuais para resolver a posição antiga.
@@ -613,6 +636,12 @@ function srsMigrateLegacyKeys(items) {
   return { items: out, changed };
 }
 
+// Number(v) sem cair no bug clássico de "0 || fallback" == fallback: só usa
+// o fallback quando v não é mesmo um número finito (null/undefined/NaN).
+function numOr(v, fallback) {
+  return typeof v === "number" && Number.isFinite(v) ? v : fallback;
+}
+
 function loadSrsState() {
   try {
     const raw = JSON.parse(localStorage.getItem(SRS_STORAGE_KEY) || "null");
@@ -620,8 +649,10 @@ function loadSrsState() {
       const { items, changed } = srsMigrateLegacyKeys(raw.items);
       const state = {
         version: SRS_SCHEMA_VERSION, items,
-        dailyLimit: raw.dailyLimit || SRS_DEFAULT_DAILY_LIMIT,
-        newDailyLimit: raw.newDailyLimit || SRS_DEFAULT_NEW_LIMIT,
+        dailyLimit: numOr(raw.dailyLimit, SRS_DEFAULT_DAILY_LIMIT),
+        newDailyLimit: numOr(raw.newDailyLimit, SRS_DEFAULT_NEW_LIMIT),
+        newIntroducedOn: raw.newIntroducedOn || null,
+        newIntroducedCount: numOr(raw.newIntroducedCount, 0),
       };
       if (changed) saveSrsState(state);
       return state;
@@ -629,7 +660,10 @@ function loadSrsState() {
   } catch {
     // ignora estado corrompido, começa do zero
   }
-  return { version: SRS_SCHEMA_VERSION, items: {}, dailyLimit: SRS_DEFAULT_DAILY_LIMIT, newDailyLimit: SRS_DEFAULT_NEW_LIMIT };
+  return {
+    version: SRS_SCHEMA_VERSION, items: {}, dailyLimit: SRS_DEFAULT_DAILY_LIMIT,
+    newDailyLimit: SRS_DEFAULT_NEW_LIMIT, newIntroducedOn: null, newIntroducedCount: 0,
+  };
 }
 
 function saveSrsState(state) {
@@ -658,12 +692,15 @@ function srsSetDailyLimit(n) {
 }
 
 function srsGetNewDailyLimit() {
-  return loadSrsState().newDailyLimit || SRS_DEFAULT_NEW_LIMIT;
+  return numOr(loadSrsState().newDailyLimit, SRS_DEFAULT_NEW_LIMIT);
 }
 
 function srsSetNewDailyLimit(n) {
   const state = loadSrsState();
-  state.newDailyLimit = Math.max(0, Math.min(200, Number(n) || SRS_DEFAULT_NEW_LIMIT));
+  // Number(n) || fallback trataria 0 (um limite diário válido: "sem novos
+  // hoje") como "não informado" e voltaria para o padrão -- por isso a
+  // checagem explícita de número finito em vez de truthiness.
+  state.newDailyLimit = Math.max(0, Math.min(200, numOr(Number(n), SRS_DEFAULT_NEW_LIMIT)));
   saveSrsState(state);
 }
 
@@ -679,8 +716,10 @@ function srsImport(jsonText) {
     }
     saveSrsState({
       version: SRS_SCHEMA_VERSION, items: parsed.items,
-      dailyLimit: parsed.dailyLimit || SRS_DEFAULT_DAILY_LIMIT,
-      newDailyLimit: parsed.newDailyLimit || SRS_DEFAULT_NEW_LIMIT,
+      dailyLimit: numOr(parsed.dailyLimit, SRS_DEFAULT_DAILY_LIMIT),
+      newDailyLimit: numOr(parsed.newDailyLimit, SRS_DEFAULT_NEW_LIMIT),
+      newIntroducedOn: parsed.newIntroducedOn || null,
+      newIntroducedCount: numOr(parsed.newIntroducedCount, 0),
     });
     return true;
   } catch {
@@ -741,8 +780,9 @@ function renderTrainReviewPanel() {
   const newTotal = allKeys.filter(k => !state.items[k]).length;
   const limit = srsGetDailyLimit();
   const newLimit = srsGetNewDailyLimit();
+  const newBudget = srsRemainingNewBudget(state, now, newLimit);
   const reviewToday = Math.min(reviewTotal, limit);
-  const newToday = Math.min(newTotal, newLimit);
+  const newToday = Math.min(newTotal, newBudget);
   const finishedMsg = REVIEW_QUEUE.length ? `<p class="puzzle-feedback correct" aria-live="polite">✅ Revisão de hoje concluída!</p>` : "";
   host.innerHTML = `
     <div class="card">
@@ -773,7 +813,12 @@ function startSrsReview() {
   const now = Date.now();
   const allKeys = srsAllItemKeys();
   const reviewKeys = srsSelectDueQueue(allKeys, state.items, now, srsGetDailyLimit());
-  const newKeys = srsSelectNewQueue(allKeys, state.items, srsGetNewDailyLimit());
+  const newBudget = srsRemainingNewBudget(state, now, srsGetNewDailyLimit());
+  const newKeys = srsSelectNewQueue(allKeys, state.items, newBudget);
+  if (newKeys.length) {
+    srsRecordNewIntroduced(state, now, newKeys.length);
+    saveSrsState(state);
+  }
   REVIEW_QUEUE = reviewKeys.concat(newKeys);
   REVIEW_POS = 0;
   // Começa cada item de uma sessão de revisão do zero, mesmo que o usuário já
