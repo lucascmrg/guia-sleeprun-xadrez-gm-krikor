@@ -1,5 +1,5 @@
 /* Auto-generated Service Worker for Guia SleepRun S07 PWA */
-const CACHE_NAME = "krikor-s07-f2466dfb79";
+const CACHE_NAME = "krikor-s07-242c51d17b";
 const CORE_ASSETS = [
   "./",
   "./index.html",
@@ -34,9 +34,6 @@ self.addEventListener("fetch", event => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-
-  // Skip pre-caching large PDF; let browser stream/download directly
-  if (url.pathname.endsWith(".pdf")) return;
 
   const isHtmlOrData = req.mode === "navigate" || url.pathname.endsWith(".html") || url.pathname.endsWith(".json");
   if (isHtmlOrData) {
