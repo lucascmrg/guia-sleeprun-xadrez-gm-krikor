@@ -1305,12 +1305,39 @@ function esc(s) {
   }[m]));
 }
 
+// Notação de xadrez em português para toda exibição ao usuário (K->R, Q->D,
+// R->T, B->B, N->C). Preserva x/+/#/=, promoção ("=Q" -> "=D") e roque
+// ("O-O"/"O-O-O", sem letra de peça para trocar). Os dados internos (SAN,
+// comparações, chess.js) continuam em inglês — só a exibição muda.
+const PT_PIECE_LETTER = { K: "R", Q: "D", R: "T", B: "B", N: "C" };
+
+function toPtSan(san) {
+  if (!san) return san;
+  let s = String(san);
+  if (/^[KQRBN]/.test(s)) {
+    s = PT_PIECE_LETTER[s[0]] + s.slice(1);
+  }
+  s = s.replace(/=([QRBN])/, (_m, p) => "=" + PT_PIECE_LETTER[p]);
+  return s;
+}
+
+// Rótulo do quadro da engine, de acordo com move_source — mesma regra de
+// atribuição usada no feedback do treino (ver moveSourceAttributionText em
+// train.js): só "o lance do Krikor" quando o lance é mesmo dele, confirmado.
+function engineBoxMoveLabel(moveSource) {
+  if (moveSource === "theory") return "o lance da teoria";
+  if (moveSource === "illustrative") return "o lance da lição";
+  if (moveSource === "krikor_idea") return "a ideia do Krikor";
+  return "o lance do Krikor";
+}
+
 function renderStockfishAltsBox(item) {
   const alts = item && item.stockfish_alts;
   if (!alts || !alts.length) return "";
+  const label = engineBoxMoveLabel(item.move_source);
   const rows = alts.map(a => {
     const isKrikor = a.san === item.key_move;
-    return `<li>${isKrikor ? "👉 " : ""}<strong>${esc(a.san)}</strong> — ${esc(a.band)}${isKrikor ? " (o lance do Krikor)" : ""}</li>`;
+    return `<li>${isKrikor ? "👉 " : ""}<strong>${esc(toPtSan(a.san))}</strong> — ${esc(a.band)}${isKrikor ? ` (${label})` : ""}</li>`;
   }).join("");
   return `
     <details class="engine-box">

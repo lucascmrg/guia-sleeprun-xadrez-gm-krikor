@@ -256,7 +256,7 @@ function renderPuzzleList() {
 // Frase de atribuição do lance de referência, de acordo com move_source —
 // "O Krikor jogou X" só vale quando o lance é mesmo dele, confirmado.
 function moveSourceAttributionText(moveSource, move) {
-  const m = `<strong>${esc(move)}</strong>`;
+  const m = `<strong>${esc(toPtSan(move))}</strong>`;
   if (moveSource === "theory") return `A teoria recomenda ${m}`;
   if (moveSource === "illustrative") return `A lição deste exemplo é ${m}`;
   if (moveSource === "krikor_idea") return `A ideia do Krikor aqui é ${m}`;
@@ -280,7 +280,7 @@ function renderPuzzlePlayer() {
   if (st.feedback === "correct-alt") {
     feedbackHtml = `<div class="puzzle-feedback correct" aria-live="polite">✅ Boa! A engine também aprova esse lance. ${moveSourceAttributionText(item.data.move_source, item.data.key_move)} — ${esc(item.caption || "")}</div>`;
   } else if (st.solved) {
-    feedbackHtml = `<div class="puzzle-feedback correct" aria-live="polite">✅ Isso! <strong>${esc(item.data.key_move)}</strong> é o lance. ${esc(item.caption || "")}</div>`;
+    feedbackHtml = `<div class="puzzle-feedback correct" aria-live="polite">✅ Isso! <strong>${esc(toPtSan(item.data.key_move))}</strong> é o lance. ${esc(item.caption || "")}</div>`;
   } else if (st.revealed) {
     feedbackHtml = `<div class="puzzle-feedback reveal" aria-live="polite">📖 ${moveSourceAttributionText(item.data.move_source, item.data.key_move)}. ${esc(item.caption || "")}</div>`;
   } else if (st.feedback === "wrong") {
