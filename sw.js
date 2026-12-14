@@ -1,5 +1,5 @@
 /* Auto-generated Service Worker for Guia SleepRun S07 PWA */
-const CACHE_NAME = "krikor-s07-ba8cedab85";
+const CACHE_NAME = "krikor-s07-2529f5dd8b";
 const CORE_ASSETS = [
   "./",
   "./index.html",
