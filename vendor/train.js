@@ -5,24 +5,30 @@ let PUZZLE_STATE = null;
 let REPTRAIN_STATE = null;
 
 function collectPuzzleItems() {
+  // title: nome completo (pode citar o key_move, ex. "...(3.Cxe5!)") — só
+  // aparece depois de acertar/revelar. puzzleTitle: versão sem o lance,
+  // mostrada enquanto o puzzle está em aberto (fallback no próprio title
+  // quando o item não precisa de um puzzle_title separado, isto é, quando o
+  // título já não cita o lance). Ver gate: puzzle_title não pode conter o
+  // key_move (regra 17 em chess_qa.py).
   const items = [];
   for (const [key, d] of Object.entries(DATA.diagrams || {})) {
     if (d.key_move) {
-      items.push({ id: "diagram:" + key, band: d.band, title: d.title, caption: d.caption, episodeLabel: d.episode_label, data: d });
+      items.push({ id: "diagram:" + key, band: d.band, title: d.title, puzzleTitle: d.puzzle_title || d.title, caption: d.caption, episodeLabel: d.episode_label, ownUrl: d.url, data: d });
     }
   }
   (DATA.triggers || []).forEach(t => {
     if (t.board && t.board.key_move) {
       // id usa t.slug (derivado do título, estável mesmo se a ordem dos
       // gatilhos mudar), nunca t.idx (posição no array).
-      items.push({ id: "trigger:" + t.slug, band: t.band, title: t.title, caption: t.board.caption, episodeLabel: t.episode_label, data: t.board });
+      items.push({ id: "trigger:" + t.slug, band: t.band, title: t.title, puzzleTitle: t.board.puzzle_title || t.title, caption: t.board.caption, episodeLabel: t.episode_label, ownUrl: t.url, data: t.board });
     }
   });
   for (const [key, pb] of Object.entries(DATA.pillarBoards || {})) {
     if (pb.key_move) {
       // id usa o slug do título do pilar, não a chave "<faixa>:<índice>" do
       // dict (que muda se um pilar for inserido/removido/reordenado).
-      items.push({ id: "pillar:" + slugify(pb.title), band: key.split(":")[0], title: pb.title, caption: pb.caption, data: pb });
+      items.push({ id: "pillar:" + slugify(pb.title), band: key.split(":")[0], title: pb.title, puzzleTitle: pb.puzzle_title || pb.title, caption: pb.caption, data: pb });
     }
   }
   return items;
@@ -239,15 +245,15 @@ function renderPuzzleList() {
   const q = normSearch(qEl ? qEl.value : "");
   const items = PUZZLE_ITEMS
     .filter(it => currentTrainBand === "ALL" || it.band === currentTrainBand)
-    .filter(it => !q || normSearch(it.title).includes(q));
+    .filter(it => !q || normSearch(it.title).includes(q) || normSearch(it.puzzleTitle).includes(q));
   if (!items.length) return `<div class="card">Nenhuma posição encontrada para treinar.</div>`;
   return `<div class="grid-2" style="align-items:start">` + items.map(it => `
     <div class="card puzzle-card">
       <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
-        <h4 style="margin:0">${esc(it.title)}</h4>
+        <h4 style="margin:0">${esc(it.puzzleTitle)}</h4>
         <span class="band-chip">${esc(it.band || "")}</span>
       </div>
-      ${renderOriginBadge(it.data.move_source, it.episodeLabel, it.data.source_ep, it.data.match_url)}
+      ${renderOriginBadge(it.data.move_source, it.episodeLabel, it.data.source_ep, it.data.match_url, it.ownUrl)}
       <button class="btn btn-primary" style="margin-top:8px;display:block" onclick="openPuzzle('${it.id}')">🧩 Jogar</button>
     </div>
   `).join("") + `</div>`;
@@ -266,7 +272,8 @@ function moveSourceAttributionText(moveSource, move) {
 function renderPuzzlePlayer() {
   const st = PUZZLE_STATE;
   const item = PUZZLE_ITEMS.find(p => p.id === st.itemId);
-  const sideLabel = st.chess.turn() === "w" ? "Vez das brancas" : "Vez das pretas";
+  const done = st.solved || st.revealed;
+  const sideLabel = done ? "Resolvido" : (st.chess.turn() === "w" ? "Vez das brancas — encontre o lance" : "Vez das pretas — encontre o lance");
   const boardHtml = renderInteractiveBoardSvg(st.chess, st.flipped, st.selected, st.legalTargets, null, 400, "onPuzzleSquareClick");
   let hintHtml = "";
   if (!st.solved && !st.revealed && st.hint > 0) {
@@ -296,9 +303,9 @@ function renderPuzzlePlayer() {
   return `
     <div class="card puzzle-player">
       <button class="btn btn-ghost" onclick="closePuzzle()">← Voltar à lista</button>
-      <h3 style="margin:10px 0 4px">${esc(item.title)}</h3>
-      ${renderOriginBadge(item.data.move_source, item.episodeLabel, item.data.source_ep, item.data.match_url)}
-      <p style="margin:0 0 10px;color:#94A3B8;font-weight:700">${sideLabel} — encontre o lance</p>
+      <h3 style="margin:10px 0 4px">${esc(done ? item.title : item.puzzleTitle)}</h3>
+      ${renderOriginBadge(item.data.move_source, item.episodeLabel, item.data.source_ep, item.data.match_url, item.ownUrl)}
+      <p style="margin:0 0 10px;color:#94A3B8;font-weight:700">${sideLabel}</p>
       <div class="puzzle-board-wrap">${boardHtml}</div>
       ${hintHtml}
       ${promoHtml}
@@ -752,7 +759,7 @@ function srsTitleForKey(key) {
   if (key.startsWith("puzzle:")) {
     const id = key.slice("puzzle:".length);
     const it = PUZZLE_ITEMS.find(p => p.id === id);
-    return it ? `🧩 ${it.title}` : key;
+    return it ? `🧩 ${it.puzzleTitle}` : key;
   }
   if (key.startsWith("rep:")) {
     const [side, vs] = key.slice("rep:".length).split("|");
