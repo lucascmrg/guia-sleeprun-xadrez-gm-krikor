@@ -13,12 +13,16 @@ function collectPuzzleItems() {
   }
   (DATA.triggers || []).forEach(t => {
     if (t.board && t.board.key_move) {
-      items.push({ id: "trigger:" + t.idx, band: t.band, title: t.title, caption: t.board.caption, episodeLabel: t.episode_label, data: t.board });
+      // id usa t.slug (derivado do título, estável mesmo se a ordem dos
+      // gatilhos mudar), nunca t.idx (posição no array).
+      items.push({ id: "trigger:" + t.slug, band: t.band, title: t.title, caption: t.board.caption, episodeLabel: t.episode_label, data: t.board });
     }
   });
   for (const [key, pb] of Object.entries(DATA.pillarBoards || {})) {
     if (pb.key_move) {
-      items.push({ id: "pillar:" + key, band: key.split(":")[0], title: pb.title, caption: pb.caption, data: pb });
+      // id usa o slug do título do pilar, não a chave "<faixa>:<índice>" do
+      // dict (que muda se um pilar for inserido/removido/reordenado).
+      items.push({ id: "pillar:" + slugify(pb.title), band: key.split(":")[0], title: pb.title, caption: pb.caption, data: pb });
     }
   }
   return items;
@@ -179,13 +183,19 @@ function finishPuzzleMove(from, to, promotion) {
   }
   const accepted = [item.data.key_move, ...(item.data.accepted_moves || [])];
   const engineOk = (item.data.stockfish_alts || []).find(a => a.san === mv.san && a.within_tolerance);
+  // Quando o objetivo do puzzle é dar mate (key_move termina em "#"), qualquer
+  // lance que também dê mate resolve — o aluno não precisa acertar a mesma
+  // casa de mate do Krikor/livro, só precisar entender a ideia e finalizar.
+  const isMateGoal = typeof item.data.key_move === "string" && item.data.key_move.endsWith("#");
+  const deliversMate = mv.san.endsWith("#");
   if (accepted.includes(mv.san)) {
     st.solved = true;
     st.feedback = "correct";
     srsRecordResult("puzzle:" + item.id, true);
-  } else if (engineOk && mv.san !== item.data.key_move) {
-    // Not the Krikor move, but the engine approves it too (<=0.3 pawn of its
-    // best) — positive feedback that still points the student at Krikor's move.
+  } else if ((engineOk && mv.san !== item.data.key_move) || (isMateGoal && deliversMate)) {
+    // Não é o lance do Krikor/livro, mas a engine também aprova (ou é outro
+    // mate igualmente válido) — feedback positivo que ainda aponta o lance
+    // de referência.
     st.solved = true;
     st.feedback = "correct-alt";
     srsRecordResult("puzzle:" + item.id, true);
@@ -243,6 +253,16 @@ function renderPuzzleList() {
   `).join("") + `</div>`;
 }
 
+// Frase de atribuição do lance de referência, de acordo com move_source —
+// "O Krikor jogou X" só vale quando o lance é mesmo dele, confirmado.
+function moveSourceAttributionText(moveSource, move) {
+  const m = `<strong>${esc(move)}</strong>`;
+  if (moveSource === "theory") return `A teoria recomenda ${m}`;
+  if (moveSource === "illustrative") return `A lição deste exemplo é ${m}`;
+  if (moveSource === "krikor_idea") return `A ideia do Krikor aqui é ${m}`;
+  return `O Krikor jogou ${m}`;
+}
+
 function renderPuzzlePlayer() {
   const st = PUZZLE_STATE;
   const item = PUZZLE_ITEMS.find(p => p.id === st.itemId);
@@ -258,11 +278,11 @@ function renderPuzzlePlayer() {
   }
   let feedbackHtml = "";
   if (st.feedback === "correct-alt") {
-    feedbackHtml = `<div class="puzzle-feedback correct" aria-live="polite">✅ Boa! A engine também aprova esse lance. O Krikor jogou <strong>${esc(item.data.key_move)}</strong> — ${esc(item.caption || "")}</div>`;
+    feedbackHtml = `<div class="puzzle-feedback correct" aria-live="polite">✅ Boa! A engine também aprova esse lance. ${moveSourceAttributionText(item.data.move_source, item.data.key_move)} — ${esc(item.caption || "")}</div>`;
   } else if (st.solved) {
     feedbackHtml = `<div class="puzzle-feedback correct" aria-live="polite">✅ Isso! <strong>${esc(item.data.key_move)}</strong> é o lance. ${esc(item.caption || "")}</div>`;
   } else if (st.revealed) {
-    feedbackHtml = `<div class="puzzle-feedback reveal" aria-live="polite">📖 O lance era <strong>${esc(item.data.key_move)}</strong>. ${esc(item.caption || "")}</div>`;
+    feedbackHtml = `<div class="puzzle-feedback reveal" aria-live="polite">📖 ${moveSourceAttributionText(item.data.move_source, item.data.key_move)}. ${esc(item.caption || "")}</div>`;
   } else if (st.feedback === "wrong") {
     feedbackHtml = `<div class="puzzle-feedback wrong" aria-live="polite">❌ Não é esse. Tentativas restantes: ${st.maxAttempts - st.attempts}.</div>`;
   }
@@ -528,6 +548,7 @@ const SRS_BOX_INTERVAL_DAYS = [1, 2, 4, 8, 16];
 const SRS_STORAGE_KEY = "krikor_srs_v1";
 const SRS_SCHEMA_VERSION = 1;
 const SRS_DEFAULT_DAILY_LIMIT = 20;
+const SRS_DEFAULT_NEW_LIMIT = 5;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 // Lógica pura (sem DOM/localStorage/Date.now direto) — testável isoladamente
@@ -542,25 +563,73 @@ function srsIsDue(entry, now) {
   return !entry || typeof entry.dueAt !== "number" || entry.dueAt <= now;
 }
 
+// "Revisões": só itens com entrada no SRS (já estudados antes) e vencidos.
+// Itens nunca estudados NÃO entram aqui — ver srsSelectNewQueue.
 function srsSelectDueQueue(allKeys, items, now, limit) {
   return allKeys
+    .filter(k => items[k])
     .map(k => ({ key: k, entry: items[k] }))
     .filter(x => srsIsDue(x.entry, now))
-    .sort((a, b) => (a.entry ? a.entry.dueAt : 0) - (b.entry ? b.entry.dueAt : 0))
+    .sort((a, b) => a.entry.dueAt - b.entry.dueAt)
     .slice(0, limit)
     .map(x => x.key);
+}
+
+// "Novos": itens sem nenhuma entrada no SRS ainda, com limite diário próprio
+// (separado do limite de revisões) para não afogar o usuário no 1º dia.
+function srsSelectNewQueue(allKeys, items, limit) {
+  return allKeys.filter(k => !items[k]).slice(0, limit);
+}
+
+// Converte chaves antigas (instáveis: índice no array) para as novas (id
+// estável, derivado do slug do título) — roda uma vez por load, usando o
+// DATA.triggers/DATA.pillarBoards atuais para resolver a posição antiga.
+// Só funciona corretamente se a conversão rodar antes de qualquer reordenação
+// posterior dos dados; depois disso as chaves já são estáveis por construção.
+const LEGACY_TRIGGER_KEY_RE = /^puzzle:trigger:(\d+)$/;
+const LEGACY_PILLAR_KEY_RE = /^puzzle:pillar:((?:400-800|800-1200|1200-1600|1600-2000\+):\d+)$/;
+
+function srsMigrateLegacyKeys(items) {
+  let changed = false;
+  const out = {};
+  for (const [key, entry] of Object.entries(items)) {
+    let newKey = key;
+    const tm = key.match(LEGACY_TRIGGER_KEY_RE);
+    if (tm) {
+      const t = (DATA.triggers || [])[Number(tm[1])];
+      if (t && t.slug) newKey = "puzzle:trigger:" + t.slug;
+    }
+    const pm = key.match(LEGACY_PILLAR_KEY_RE);
+    if (pm) {
+      const pb = (DATA.pillarBoards || {})[pm[1]];
+      if (pb && pb.title) newKey = "puzzle:pillar:" + slugify(pb.title);
+    }
+    if (newKey !== key) changed = true;
+    // Em caso de colisão rara pós-migração, mantém a entrada mais avançada.
+    if (!out[newKey] || (entry.box || 0) > (out[newKey].box || 0)) {
+      out[newKey] = entry;
+    }
+  }
+  return { items: out, changed };
 }
 
 function loadSrsState() {
   try {
     const raw = JSON.parse(localStorage.getItem(SRS_STORAGE_KEY) || "null");
     if (raw && raw.version === SRS_SCHEMA_VERSION && raw.items && typeof raw.items === "object") {
-      return raw;
+      const { items, changed } = srsMigrateLegacyKeys(raw.items);
+      const state = {
+        version: SRS_SCHEMA_VERSION, items,
+        dailyLimit: raw.dailyLimit || SRS_DEFAULT_DAILY_LIMIT,
+        newDailyLimit: raw.newDailyLimit || SRS_DEFAULT_NEW_LIMIT,
+      };
+      if (changed) saveSrsState(state);
+      return state;
     }
   } catch {
     // ignora estado corrompido, começa do zero
   }
-  return { version: SRS_SCHEMA_VERSION, items: {}, dailyLimit: SRS_DEFAULT_DAILY_LIMIT };
+  return { version: SRS_SCHEMA_VERSION, items: {}, dailyLimit: SRS_DEFAULT_DAILY_LIMIT, newDailyLimit: SRS_DEFAULT_NEW_LIMIT };
 }
 
 function saveSrsState(state) {
@@ -588,6 +657,16 @@ function srsSetDailyLimit(n) {
   saveSrsState(state);
 }
 
+function srsGetNewDailyLimit() {
+  return loadSrsState().newDailyLimit || SRS_DEFAULT_NEW_LIMIT;
+}
+
+function srsSetNewDailyLimit(n) {
+  const state = loadSrsState();
+  state.newDailyLimit = Math.max(0, Math.min(200, Number(n) || SRS_DEFAULT_NEW_LIMIT));
+  saveSrsState(state);
+}
+
 function srsExport() {
   return JSON.stringify(loadSrsState(), null, 2);
 }
@@ -601,6 +680,7 @@ function srsImport(jsonText) {
     saveSrsState({
       version: SRS_SCHEMA_VERSION, items: parsed.items,
       dailyLimit: parsed.dailyLimit || SRS_DEFAULT_DAILY_LIMIT,
+      newDailyLimit: parsed.newDailyLimit || SRS_DEFAULT_NEW_LIMIT,
     });
     return true;
   } catch {
@@ -657,20 +737,28 @@ function renderTrainReviewPanel() {
   const state = loadSrsState();
   const now = Date.now();
   const allKeys = srsAllItemKeys();
-  const dueCount = allKeys.filter(k => srsIsDue(state.items[k], now)).length;
+  const reviewTotal = allKeys.filter(k => state.items[k] && srsIsDue(state.items[k], now)).length;
+  const newTotal = allKeys.filter(k => !state.items[k]).length;
   const limit = srsGetDailyLimit();
+  const newLimit = srsGetNewDailyLimit();
+  const reviewToday = Math.min(reviewTotal, limit);
+  const newToday = Math.min(newTotal, newLimit);
   const finishedMsg = REVIEW_QUEUE.length ? `<p class="puzzle-feedback correct" aria-live="polite">✅ Revisão de hoje concluída!</p>` : "";
   host.innerHTML = `
     <div class="card">
       ${finishedMsg}
-      <p style="margin:0 0 10px;color:#CBD5E1">📅 <strong>${dueCount}</strong> item(ns) pendente(s) hoje, de ${allKeys.length} no total. Limite diário: <strong>${limit}</strong>.</p>
-      <div class="action-row" style="margin-bottom:12px">
+      <p style="margin:0 0 10px;color:#CBD5E1">📅 <strong>${reviewToday}</strong> revisões + <strong>${newToday}</strong> novos hoje (de ${reviewTotal} revisões e ${newTotal} novos no total).</p>
+      <div class="action-row" style="margin-bottom:12px;flex-wrap:wrap">
         <label style="display:flex;align-items:center;gap:6px;color:#94A3B8;font-size:13px">
-          Limite diário:
+          Limite de revisões/dia:
           <input id="srsLimitInput" type="number" min="1" max="200" value="${limit}" style="width:64px" onchange="srsSetDailyLimit(this.value); renderTrainReviewPanel()"/>
         </label>
+        <label style="display:flex;align-items:center;gap:6px;color:#94A3B8;font-size:13px">
+          Novos itens/dia:
+          <input id="srsNewLimitInput" type="number" min="0" max="200" value="${newLimit}" style="width:64px" onchange="srsSetNewDailyLimit(this.value); renderTrainReviewPanel()"/>
+        </label>
       </div>
-      <button class="btn btn-primary" ${dueCount ? "" : "disabled"} onclick="startSrsReview()">▶ Começar revisão (${Math.min(dueCount, limit)})</button>
+      <button class="btn btn-primary" ${(reviewToday + newToday) ? "" : "disabled"} onclick="startSrsReview()">▶ Começar revisão (${reviewToday + newToday})</button>
       <div class="action-row" style="margin-top:14px">
         <button class="mini-action-btn" onclick="downloadSrsExport()">⬇️ Exportar progresso</button>
         <label class="mini-action-btn" style="cursor:pointer">⬆️ Importar progresso<input id="srsImportInput" type="file" accept="application/json" style="display:none" onchange="handleSrsImport(this.files[0])"/></label>
@@ -684,7 +772,9 @@ function startSrsReview() {
   const state = loadSrsState();
   const now = Date.now();
   const allKeys = srsAllItemKeys();
-  REVIEW_QUEUE = srsSelectDueQueue(allKeys, state.items, now, srsGetDailyLimit());
+  const reviewKeys = srsSelectDueQueue(allKeys, state.items, now, srsGetDailyLimit());
+  const newKeys = srsSelectNewQueue(allKeys, state.items, srsGetNewDailyLimit());
+  REVIEW_QUEUE = reviewKeys.concat(newKeys);
   REVIEW_POS = 0;
   // Começa cada item de uma sessão de revisão do zero, mesmo que o usuário já
   // estivesse com esse mesmo puzzle/linha aberto fora do fluxo de revisão.
