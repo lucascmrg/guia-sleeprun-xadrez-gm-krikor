@@ -2107,6 +2107,21 @@ function renderRepertoire() {
   ).join("") || `<div class="card">Nenhuma abertura encontrada para "${esc(pq.raw)}".</div>`;
 }
 
+function buildRealGameBlockHtml(e) {
+  if (!e.real_game || !e.real_game.games || !e.real_game.games.length) return "";
+  const cards = e.real_game.games.map(g => `
+    <div class="phase-box">
+      <strong>${esc(g.opening_name_pt)}</strong> — Krikor de ${esc(g.krikor_color)}, ${esc(g.result)}<br>
+      <code>${esc(g.first_moves_pt)}</code><br>
+      <a href="${esc(g.url)}" target="_blank" rel="noopener">Ver partida no Chess.com ▶</a>
+    </div>
+  `).join("");
+  return `
+    <h5>♟️ Partida${e.real_game.games.length > 1 ? "s" : ""} do episódio</h5>
+    ${cards}
+  `;
+}
+
 function buildEpisodeDetailsHtml(e) {
   return `
     <h5>🏆 Regras de Ouro do Krikor</h5>
@@ -2118,6 +2133,7 @@ function buildEpisodeDetailsHtml(e) {
     <div class="phase-box"><strong>Abertura:</strong> ${esc(e.fases_do_jogo.abertura)}</div>
     <div class="phase-box"><strong>Meio-jogo:</strong> ${esc(e.fases_do_jogo.meio_jogo)}</div>
     <div class="phase-box"><strong>Final:</strong> ${esc(e.fases_do_jogo.final)}</div>
+    ${buildRealGameBlockHtml(e)}
     <p class="ep-ai-disclaimer" style="margin-top:10px;font-size:0.82em;opacity:0.65;">
       ⚠️ Resumo gerado automaticamente a partir da transcrição — pode conter imprecisões.
       <a href="${esc(reportErrorUrl(e))}" target="_blank" rel="noopener">Reportar erro</a>
