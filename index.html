@@ -453,6 +453,9 @@ main { max-width: 1080px; margin: 0 auto; padding: 22px 16px 60px; }
 .match-badge-speech {
   background: rgba(245,158,11,0.14); border: 1px solid rgba(245,158,11,0.36); color: #FCD34D;
 }
+.match-badge-auto {
+  background: rgba(125,211,252,0.14); border: 1px solid rgba(125,211,252,0.36); color: #7DD3FC;
+}
 .ep-snippets {
   border-top: 1px solid #1E2C47;
   background: #0B1222;
@@ -2118,10 +2121,24 @@ function buildRealGameBlockHtml(e) {
       <a href="${esc(g.url)}" target="_blank" rel="noopener">Ver partida no Chess.com ▶</a>
     </div>
   `).join("");
+  const autoBadge = e.real_game.auto_matched ? `
+    <div style="margin:4px 0 8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <span class="match-badge match-badge-auto">🤖 Partida identificada automaticamente</span>
+      <a href="${esc(reportGameErrorUrl(e))}" target="_blank" rel="noopener" style="font-size:0.82em;opacity:0.75;">Reportar erro na identificação</a>
+    </div>
+  ` : "";
   return `
     <h5>♟️ Partida${e.real_game.games.length > 1 ? "s" : ""} do episódio</h5>
+    ${autoBadge}
     ${cards}
   `;
+}
+
+function reportGameErrorUrl(e) {
+  const title = `Partida errada identificada: ${(e.uid || e.num)}`;
+  const body = `Episódio: ${e.uid || e.num} — ${e.title}\n\nA partida vinculada a este episódio parece estar errada. ` +
+    `Descreva o que encontrou (ex.: link da partida correta, se souber):\n`;
+  return `https://github.com/lucascmrg/guia-sleeprun-xadrez-gm-krikor/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
 }
 
 function buildEpisodeDetailsHtml(e) {

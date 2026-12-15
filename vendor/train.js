@@ -382,6 +382,13 @@ function renderTrainKrikorPanel() {
   });
 }
 
+function renderKrikorPuzzleEpisodeLink(episode) {
+  if (!episode) return "";
+  if (episode.num == null) return `<div class="origin-badge" style="margin-top:4px">📺 Também no episódio ${esc(episode.label)}</div>`;
+  const hash = `#tab=episodes&season=${esc(episode.season)}&ep=${episode.num}`;
+  return `<div class="origin-badge" style="margin-top:4px">📺 Também no <a href="${hash}" onclick="window.location.hash='${hash}'; return false;">episódio ${esc(episode.label)}</a></div>`;
+}
+
 function renderKrikorList(host) {
   const bands = krikorBandsToFetch();
   let items = [];
@@ -414,7 +421,7 @@ function renderKrikorList(host) {
           <span class="band-chip">${esc(it.band || "")}</span>
         </div>
         ${renderOriginBadge(undefined, null, null, it.match_url, null, it.season.toUpperCase())}
-        ${it.episode ? `<div class="origin-badge" style="margin-top:4px">📺 Também no episódio ${esc(it.episode.label)}</div>` : ""}
+        ${renderKrikorPuzzleEpisodeLink(it.episode)}
         <button class="btn btn-primary" style="margin-top:8px;display:block" onclick="openKrikorPuzzle('${it.id}')">🧩 Jogar</button>
       </div>
     `).join("") + `</div>`;
@@ -600,7 +607,7 @@ function renderKrikorPlayer() {
       <button class="btn btn-ghost" onclick="closeKrikorPuzzle()">← Voltar à lista</button>
       <h3 style="margin:10px 0 4px">${esc(st.item.puzzle_title)}</h3>
       ${renderOriginBadge(undefined, null, null, st.item.match_url, null, st.item.season.toUpperCase())}
-      ${st.item.episode ? `<div class="origin-badge" style="margin-top:4px">📺 Também no episódio ${esc(st.item.episode.label)}</div>` : ""}
+      ${renderKrikorPuzzleEpisodeLink(st.item.episode)}
       <p style="margin:0 0 10px;color:#94A3B8;font-weight:700">${sideLabel}</p>
       <div class="puzzle-board-wrap">${boardHtml}</div>
       ${hintHtml}
