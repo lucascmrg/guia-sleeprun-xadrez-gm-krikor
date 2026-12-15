@@ -319,6 +319,308 @@ function renderPuzzlePlayer() {
   `;
 }
 
+/* ----- Partidas do Krikor (puzzles minerados das partidas reais da SleepReRun) ----- */
+
+let KRIKOR_PUZZLES_CACHE = {}; // faixa -> array de puzzles já buscados
+let currentKrikorTheme = "ALL";
+let currentKrikorSeason = "ALL";
+let activeKrikorId = null;
+let KRIKOR_STATE = null;
+
+const KRIKOR_BAND_FILES = {
+  "400-800": "400-800.json",
+  "800-1200": "800-1200.json",
+  "1200-1600": "1200-1600.json",
+  "1600-2000+": "1600-2000.json",
+};
+
+const KRIKOR_THEME_LABELS = {
+  mate_em_1: "Mate em 1", mate_em_2: "Mate em 2", mate_em_3: "Mate em 3",
+  promocao: "Promoção", garfo: "Garfo", cravada: "Cravada", espeto: "Espeto",
+  ataque_descoberto: "Ataque descoberto", mate_do_corredor: "Mate do corredor",
+  peca_pendurada: "Peça pendurada", tatica: "Tática",
+};
+
+function fetchKrikorBand(band) {
+  if (KRIKOR_PUZZLES_CACHE[band]) return Promise.resolve(KRIKOR_PUZZLES_CACHE[band]);
+  const file = KRIKOR_BAND_FILES[band];
+  if (!file) return Promise.resolve([]);
+  return fetch("./data/puzzles/" + file)
+    .then(r => r.json())
+    .then(arr => { KRIKOR_PUZZLES_CACHE[band] = arr; return arr; });
+}
+
+function krikorBandsToFetch() {
+  return currentTrainBand === "ALL" ? Object.keys(KRIKOR_BAND_FILES) : [currentTrainBand];
+}
+
+function ensureKrikorLoaded() {
+  return Promise.all(krikorBandsToFetch().map(fetchKrikorBand));
+}
+
+function findKrikorPuzzleById(id) {
+  for (const arr of Object.values(KRIKOR_PUZZLES_CACHE)) {
+    const hit = (arr || []).find(p => p.id === id);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function setKrikorTheme(t) { currentKrikorTheme = t; renderTrainKrikorPanel(); }
+function setKrikorSeason(s) { currentKrikorSeason = s; renderTrainKrikorPanel(); }
+
+function renderTrainKrikorPanel() {
+  const host = document.getElementById("trainKrikorPanel");
+  if (!host) return;
+  if (activeKrikorId !== null && KRIKOR_STATE) {
+    host.innerHTML = renderKrikorPlayer();
+    return;
+  }
+  host.innerHTML = `<div class="card">Carregando partidas do Krikor...</div>`;
+  ensureKrikorLoaded().then(() => renderKrikorList(host)).catch(err => {
+    host.innerHTML = `<div class="card">Não foi possível carregar as partidas do Krikor (${esc(err.message)}). Verifique sua conexão e tente de novo.</div>`;
+  });
+}
+
+function renderKrikorList(host) {
+  const bands = krikorBandsToFetch();
+  let items = [];
+  bands.forEach(b => { items = items.concat(KRIKOR_PUZZLES_CACHE[b] || []); });
+  const allSeasons = Array.from(new Set(items.map(it => it.season))).sort();
+  const allThemes = Array.from(new Set(items.flatMap(it => it.themes || [])));
+  if (currentKrikorTheme !== "ALL") items = items.filter(it => (it.themes || []).includes(currentKrikorTheme));
+  if (currentKrikorSeason !== "ALL") items = items.filter(it => it.season === currentKrikorSeason);
+  const qEl = document.getElementById("trainSearch");
+  const q = normSearch(qEl ? qEl.value : "");
+  if (q) items = items.filter(it => normSearch(it.puzzle_title).includes(q));
+
+  const themeOrder = Object.keys(KRIKOR_THEME_LABELS).filter(t => allThemes.includes(t));
+  const themePills = `<button class="filter-pill ${currentKrikorTheme === "ALL" ? "active" : ""}" onclick="setKrikorTheme('ALL')">Todos os temas</button>`
+    + themeOrder.map(t => `<button class="filter-pill ${currentKrikorTheme === t ? "active" : ""}" onclick="setKrikorTheme('${t}')">${esc(KRIKOR_THEME_LABELS[t] || t)}</button>`).join("");
+  const seasonPills = `<button class="filter-pill ${currentKrikorSeason === "ALL" ? "active" : ""}" onclick="setKrikorSeason('ALL')">Todas as temporadas</button>`
+    + allSeasons.map(s => `<button class="filter-pill ${currentKrikorSeason === s ? "active" : ""}" onclick="setKrikorSeason('${s}')">${esc(s.toUpperCase())}</button>`).join("");
+
+  if (!items.length) {
+    host.innerHTML = `<div class="controls">${themePills}</div><div class="controls">${seasonPills}</div><div class="card">Nenhum puzzle encontrado com esses filtros.</div>`;
+    return;
+  }
+  host.innerHTML = `
+    <div class="controls">${themePills}</div>
+    <div class="controls">${seasonPills}</div>
+    <div class="grid-2" style="align-items:start">` + items.map(it => `
+      <div class="card puzzle-card">
+        <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
+          <h4 style="margin:0">${esc(it.puzzle_title)}</h4>
+          <span class="band-chip">${esc(it.band || "")}</span>
+        </div>
+        ${renderOriginBadge(undefined, null, null, it.match_url, null, it.season.toUpperCase())}
+        ${it.episode ? `<div class="origin-badge" style="margin-top:4px">📺 Também no episódio ${esc(it.episode.label)}</div>` : ""}
+        <button class="btn btn-primary" style="margin-top:8px;display:block" onclick="openKrikorPuzzle('${it.id}')">🧩 Jogar</button>
+      </div>
+    `).join("") + `</div>`;
+}
+
+function openKrikorPuzzle(id) {
+  const item = findKrikorPuzzleById(id);
+  if (!item) return;
+  let chess;
+  try {
+    chess = new ChessJS.Chess(normalizeFen(item.fen));
+  } catch (e) {
+    console.error("openKrikorPuzzle: FEN inválido", e);
+    return;
+  }
+  activeKrikorId = id;
+  KRIKOR_STATE = {
+    item, chess, selected: null, legalTargets: [],
+    solIdx: 0, // índice em item.solution; posições pares = vez do Krikor
+    attempts: 0, maxAttempts: 3, solved: false, revealed: false,
+    hint: 0, pendingPromotion: null, feedback: null,
+    flipped: item.match_krikor_color === "b",
+  };
+  renderTrainKrikorPanel();
+}
+
+function closeKrikorPuzzle() {
+  activeKrikorId = null;
+  KRIKOR_STATE = null;
+  renderTrainKrikorPanel();
+}
+
+function onKrikorSquareClick(sqName) {
+  const st = KRIKOR_STATE;
+  if (!st || st.solved || st.revealed || st.pendingPromotion) return;
+  if (st.selected === sqName) {
+    st.selected = null;
+    st.legalTargets = [];
+    renderTrainKrikorPanel();
+    return;
+  }
+  if (st.selected && st.legalTargets.includes(sqName)) {
+    attemptKrikorMove(st.selected, sqName);
+    return;
+  }
+  const piece = st.chess.get(sqName);
+  if (piece && piece.color === st.chess.turn()) {
+    st.selected = sqName;
+    st.legalTargets = st.chess.moves({ square: sqName, verbose: true }).map(m => m.to);
+  } else {
+    st.selected = null;
+    st.legalTargets = [];
+  }
+  renderTrainKrikorPanel();
+}
+
+function attemptKrikorMove(from, to) {
+  const st = KRIKOR_STATE;
+  const candidates = st.chess.moves({ square: from, verbose: true }).filter(m => m.to === to);
+  if (!candidates.length) return;
+  if (candidates.length > 1) {
+    st.pendingPromotion = { from, to };
+    renderTrainKrikorPanel();
+    return;
+  }
+  finishKrikorMove(from, to, candidates[0].promotion);
+}
+
+function chooseKrikorPromotion(piece) {
+  const st = KRIKOR_STATE;
+  if (!st || !st.pendingPromotion) return;
+  const { from, to } = st.pendingPromotion;
+  st.pendingPromotion = null;
+  finishKrikorMove(from, to, piece);
+}
+
+function finishKrikorMove(from, to, promotion) {
+  const st = KRIKOR_STATE;
+  const expectedSan = st.item.solution[st.solIdx];
+  let mv = null;
+  try {
+    mv = st.chess.move({ from, to, promotion });
+  } catch {
+    mv = null;
+  }
+  st.selected = null;
+  st.legalTargets = [];
+  if (!mv) {
+    renderTrainKrikorPanel();
+    return;
+  }
+  const isLastKrikorMove = st.solIdx === st.item.solution.length - 1;
+  const deliversMate = mv.san.endsWith("#");
+  const isMateGoal = typeof expectedSan === "string" && expectedSan.endsWith("#");
+  if (mv.san === expectedSan || (isLastKrikorMove && isMateGoal && deliversMate)) {
+    st.solIdx++;
+    st.attempts = 0;
+    st.feedback = "correct-step";
+    if (st.solIdx >= st.item.solution.length) {
+      st.solved = true;
+      srsRecordResult("puzzle:" + st.item.id, true);
+    } else {
+      // Próximo lance da lista é o do adversário — joga automático e segue.
+      const oppSan = st.item.solution[st.solIdx];
+      try {
+        st.chess.move(oppSan);
+        st.solIdx++;
+      } catch (e) {
+        console.error("Krikor puzzle: lance do adversário inválido", e);
+      }
+    }
+  } else {
+    st.chess.undo();
+    st.attempts++;
+    st.feedback = "wrong";
+    if (st.attempts >= st.maxAttempts) {
+      st.revealed = true;
+      srsRecordResult("puzzle:" + st.item.id, false);
+    }
+  }
+  renderTrainKrikorPanel();
+}
+
+function revealKrikorPuzzle() {
+  if (!KRIKOR_STATE) return;
+  if (!KRIKOR_STATE.solved && !KRIKOR_STATE.revealed) {
+    srsRecordResult("puzzle:" + KRIKOR_STATE.item.id, false);
+  }
+  KRIKOR_STATE.revealed = true;
+  renderTrainKrikorPanel();
+}
+
+function useKrikorHint() {
+  const st = KRIKOR_STATE;
+  if (!st || st.solved || st.revealed) return;
+  st.hint = Math.min(2, st.hint + 1);
+  renderTrainKrikorPanel();
+}
+
+function krikorHintSquares(st) {
+  try {
+    const tmp = new ChessJS.Chess(st.chess.fen());
+    const mv = tmp.move(st.item.solution[st.solIdx]);
+    return mv ? { from: mv.from, to: mv.to } : null;
+  } catch {
+    return null;
+  }
+}
+
+function renderKrikorPlayer() {
+  const st = KRIKOR_STATE;
+  const done = st.solved || st.revealed;
+  const sideLabel = done ? "Resolvido" : (st.chess.turn() === "w" ? "Vez das brancas — encontre o lance" : "Vez das pretas — encontre o lance");
+  const boardHtml = renderInteractiveBoardSvg(st.chess, st.flipped, st.selected, st.legalTargets, null, 400, "onKrikorSquareClick");
+  let hintHtml = "";
+  if (!st.solved && !st.revealed && st.hint > 0) {
+    const sqs = krikorHintSquares(st);
+    if (sqs) {
+      hintHtml = `<div class="puzzle-hint-note">💡 Dica: a peça certa está em <strong>${esc(sqs.from)}</strong>`
+        + (st.hint >= 2 ? ` e o destino é <strong>${esc(sqs.to)}</strong>.` : ".") + `</div>`;
+    }
+  }
+  let feedbackHtml = "";
+  if (st.solved) {
+    feedbackHtml = `<div class="puzzle-feedback correct" aria-live="polite">✅ Era isso que o Krikor jogou!</div>`;
+  } else if (st.revealed) {
+    const solPt = st.item.solution.map(s => toPtSan(s)).join(" ");
+    feedbackHtml = `<div class="puzzle-feedback reveal" aria-live="polite">📖 Era isso que o Krikor jogou: <strong>${esc(solPt)}</strong>.</div>`;
+  } else if (st.feedback === "correct-step") {
+    feedbackHtml = `<div class="puzzle-feedback correct" aria-live="polite">✅ Isso! Continue — o próximo lance também é único.</div>`;
+  } else if (st.feedback === "wrong") {
+    feedbackHtml = `<div class="puzzle-feedback wrong" aria-live="polite">❌ Não é esse. Tentativas restantes: ${st.maxAttempts - st.attempts}.</div>`;
+  }
+  let promoHtml = "";
+  if (st.pendingPromotion) {
+    promoHtml = `<div class="promo-picker" role="group" aria-label="Escolha a peça de promoção">
+      ${["q", "r", "b", "n"].map(p => `<button class="btn btn-ghost" onclick="chooseKrikorPromotion('${p}')">${{ q: "Dama", r: "Torre", b: "Bispo", n: "Cavalo" }[p]}</button>`).join("")}
+    </div>`;
+  }
+  const canRetry = !st.solved && !st.revealed;
+  return `
+    <div class="card puzzle-player">
+      <button class="btn btn-ghost" onclick="closeKrikorPuzzle()">← Voltar à lista</button>
+      <h3 style="margin:10px 0 4px">${esc(st.item.puzzle_title)}</h3>
+      ${renderOriginBadge(undefined, null, null, st.item.match_url, null, st.item.season.toUpperCase())}
+      ${st.item.episode ? `<div class="origin-badge" style="margin-top:4px">📺 Também no episódio ${esc(st.item.episode.label)}</div>` : ""}
+      <p style="margin:0 0 10px;color:#94A3B8;font-weight:700">${sideLabel}</p>
+      <div class="puzzle-board-wrap">${boardHtml}</div>
+      ${hintHtml}
+      ${promoHtml}
+      ${feedbackHtml}
+      <div class="action-row" style="margin-top:10px">
+        ${canRetry ? `<button class="mini-action-btn" onclick="useKrikorHint()" ${st.hint >= 2 ? "disabled" : ""}>💡 Dica</button>` : ""}
+        ${canRetry ? `<button class="mini-action-btn" onclick="revealKrikorPuzzle()">👁️ Revelar</button>` : ""}
+        ${(st.solved || st.revealed) ? `<button class="mini-action-btn" onclick="openKrikorPuzzle('${st.item.id}')">🔁 Tentar de novo</button>` : ""}
+      </div>
+    </div>
+  `;
+}
+
+// Busca eager (não bloqueia a renderização) das 4 faixas assim que o módulo
+// train.js carrega, para que a fila de revisão espaçada (que é montada de
+// forma síncrona em srsAllItemKeys) já encontre os puzzles do Krikor
+// disponíveis, mesmo antes do aluno abrir a subaba "Partidas do Krikor".
+Object.keys(KRIKOR_BAND_FILES).forEach(b => { fetchKrikorBand(b).catch(() => {}); });
+
 /* ----- Treinar repertório ----- */
 
 function openRepertoireTrainer(repIdx) {
@@ -518,6 +820,7 @@ function renderRepertoireTrainerPlayer() {
 const onTrainSearch = debounce(() => {
   renderTrainPuzzlePanel();
   renderTrainRepertoirePanel();
+  renderTrainKrikorPanel();
 }, 150);
 const trainSearchEl = document.getElementById("trainSearch");
 if (trainSearchEl) trainSearchEl.addEventListener("input", onTrainSearch);
@@ -527,6 +830,7 @@ document.querySelectorAll("[data-trainband]").forEach(btn => {
     currentTrainBand = btn.dataset.trainband;
     document.querySelectorAll("[data-trainband]").forEach(b => b.classList.toggle("active", b === btn));
     renderTrainPuzzlePanel();
+    renderTrainKrikorPanel();
   });
 });
 
@@ -539,9 +843,14 @@ document.querySelectorAll("[data-trainmode]").forEach(btn => {
     });
     const puzzlePanel = document.getElementById("trainPuzzlePanel");
     const repPanel = document.getElementById("trainRepertoirePanel");
+    const krikorPanel = document.getElementById("trainKrikorPanel");
     const reviewPanel = document.getElementById("trainReviewPanel");
     if (puzzlePanel) puzzlePanel.style.display = currentTrainMode === "puzzle" ? "" : "none";
     if (repPanel) repPanel.style.display = currentTrainMode === "repertoire" ? "" : "none";
+    if (krikorPanel) {
+      krikorPanel.style.display = currentTrainMode === "krikor" ? "" : "none";
+      if (currentTrainMode === "krikor") renderTrainKrikorPanel();
+    }
     if (reviewPanel) {
       reviewPanel.style.display = currentTrainMode === "review" ? "" : "none";
       if (currentTrainMode === "review") renderTrainReviewPanel();
@@ -747,6 +1056,7 @@ function srsReset() {
 function srsAllItemKeys() {
   const keys = [];
   PUZZLE_ITEMS.forEach(it => keys.push("puzzle:" + it.id));
+  Object.values(KRIKOR_PUZZLES_CACHE).forEach(arr => (arr || []).forEach(it => keys.push("puzzle:" + it.id)));
   (currentRepertoire || []).forEach(r => keys.push("rep:" + r.side + "|" + r.vs));
   (DATA.triggers || []).forEach(t => keys.push("trigger:" + t.slug));
   return keys;
@@ -759,7 +1069,9 @@ function srsTitleForKey(key) {
   if (key.startsWith("puzzle:")) {
     const id = key.slice("puzzle:".length);
     const it = PUZZLE_ITEMS.find(p => p.id === id);
-    return it ? `🧩 ${it.puzzleTitle}` : key;
+    if (it) return `🧩 ${it.puzzleTitle}`;
+    const kp = findKrikorPuzzleById(id);
+    return kp ? `🧩 ${kp.puzzle_title}` : key;
   }
   if (key.startsWith("rep:")) {
     const [side, vs] = key.slice("rep:".length).split("|");
@@ -833,6 +1145,8 @@ function startSrsReview() {
   PUZZLE_STATE = null;
   activePuzzleId = null;
   REPTRAIN_STATE = null;
+  KRIKOR_STATE = null;
+  activeKrikorId = null;
   REVIEW_TRIGGER_REVEALED = false;
   renderTrainReviewPanel();
 }
@@ -842,6 +1156,8 @@ function srsReviewAdvance() {
   PUZZLE_STATE = null;
   activePuzzleId = null;
   REPTRAIN_STATE = null;
+  KRIKOR_STATE = null;
+  activeKrikorId = null;
   renderTrainReviewPanel();
 }
 
@@ -851,6 +1167,14 @@ function renderReviewPlayer() {
   const header = `<p style="margin:0 0 10px;color:#94A3B8;font-size:13px">📅 Revisão de hoje — ${remaining} restante(s)</p>`;
   if (key.startsWith("puzzle:")) {
     const id = key.slice("puzzle:".length);
+    if (!PUZZLE_ITEMS.find(p => p.id === id) && findKrikorPuzzleById(id)) {
+      if (activeKrikorId !== id) openKrikorPuzzle(id);
+      const kst = KRIKOR_STATE;
+      const kbody = renderKrikorPlayer();
+      const kNextBtn = (kst && (kst.solved || kst.revealed))
+        ? `<button class="btn btn-primary" style="margin-top:10px" onclick="srsReviewAdvance()">➡️ Próximo</button>` : "";
+      return header + kbody + kNextBtn;
+    }
     if (activePuzzleId !== id) {
       openPuzzle(id);
     }

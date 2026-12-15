@@ -785,10 +785,12 @@ footer {
     <div class="train-subtabs" role="tablist" aria-label="Modo de treino">
       <button class="train-subtab-btn active" data-trainmode="puzzle" role="tab" aria-selected="true">🧩 Encontre o lance</button>
       <button class="train-subtab-btn" data-trainmode="repertoire" role="tab" aria-selected="false">♟️ Treinar repertório</button>
+      <button class="train-subtab-btn" data-trainmode="krikor" role="tab" aria-selected="false">♟️ Partidas do Krikor</button>
       <button class="train-subtab-btn" data-trainmode="review" role="tab" aria-selected="false">📅 Revisão de hoje</button>
     </div>
     <div id="trainPuzzlePanel" class="train-mode-panel"></div>
     <div id="trainRepertoirePanel" class="train-mode-panel" style="display:none"></div>
+    <div id="trainKrikorPanel" class="train-mode-panel" style="display:none"></div>
     <div id="trainReviewPanel" class="train-mode-panel" style="display:none"></div>
   </section>
 
@@ -1381,7 +1383,7 @@ function renderSourceEpWithTimestamp(sourceEp, ownUrl) {
   return `${esc(label)} (<a href="${esc(url + sep + "t=" + seconds + "s")}" target="_blank" rel="noopener">${mmss}</a>)`;
 }
 
-function renderOriginBadge(moveSource, episodeLabel, sourceEp, matchUrl, ownUrl) {
+function renderOriginBadge(moveSource, episodeLabel, sourceEp, matchUrl, ownUrl, seasonLabel) {
   if (moveSource === "theory") {
     if (sourceEp) return `<span class="origin-badge theory">📖 Teoria citada no ${renderSourceEpWithTimestamp(sourceEp, ownUrl)}</span>`;
     return `<span class="origin-badge theory">📖 ${episodeLabel ? "Teoria citada no " + esc(episodeLabel) : "Teoria citada na série"}</span>`;
@@ -1401,7 +1403,7 @@ function renderOriginBadge(moveSource, episodeLabel, sourceEp, matchUrl, ownUrl)
   // real: selo mostrava o episódio temático, não o da partida.
   const text = sourceEp
     ? `📺 Partida do Krikor · ${renderSourceEpWithTimestamp(sourceEp, ownUrl)}`
-    : `♟️ Partida real da SleepReRun`;
+    : `♟️ Partida real da SleepReRun${seasonLabel ? " · " + esc(seasonLabel) : ""}`;
   if (matchUrl) {
     return `<span class="origin-badge">${text} · <a href="${esc(matchUrl)}" target="_blank" rel="noopener">partida</a></span>`;
   }
