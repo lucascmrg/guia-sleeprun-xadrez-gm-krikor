@@ -130,13 +130,13 @@ input:focus-visible,
 }
 .tabs {
   max-width: 1080px; margin: 0 auto;
-  display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none;
+  display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none;
 }
 .tabs::-webkit-scrollbar { display: none; }
 .tab-btn {
   background: transparent; border: none; border-bottom: 2.5px solid transparent;
-  color: var(--muted); font-size: 13.5px; font-weight: 700;
-  padding: 13px 14px; white-space: nowrap; cursor: pointer; transition: 0.16s;
+  color: var(--muted); font-size: 13px; font-weight: 700;
+  padding: 13px 10px; white-space: nowrap; cursor: pointer; transition: 0.16s;
 }
 .tab-btn:hover { color: var(--text); }
 .tab-btn.active { color: var(--green); border-bottom-color: var(--green); }
@@ -735,7 +735,6 @@ footer {
 
 @media print {
   .nav-bar, .rating-picker, .hero-actions, .toast { display: none !important; }
-  .panel { display: block !important; }
   body { background: #0B1120 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
 
@@ -761,7 +760,6 @@ footer {
     <div class="hero-actions">
       <a class="btn btn-primary" href="https://www.youtube.com/playlist?list=PLAfuxKJO2K3hrVB4usrsspm9dx1gGByWi" target="_blank" rel="noopener">▶ Playlist Oficial no YouTube</a>
       <button class="btn btn-ghost" onclick="switchTab('episodes')">🔎 Buscar nos Vídeos</button>
-      <button class="btn btn-ghost" onclick="window.print()">🖨️ Imprimir / Salvar PDF</button>
       <button class="btn btn-install" id="installAppBtn" style="display:none">📲 Instalar App</button>
     </div>
 
@@ -775,9 +773,9 @@ footer {
 <nav class="nav-bar">
   <div class="tabs" id="navTabs">
     <button class="tab-btn active" data-tab="track">🗺️ Trilha &amp; Diagramas</button>
-    <button class="tab-btn" data-tab="checklist">✅ Checklist Pré-Lance</button>
-    <button class="tab-btn" data-tab="triggers">⚡ Gatilhos do Krikor</button>
-    <button class="tab-btn" data-tab="repertoire">♟️ Repertório Prático</button>
+    <button class="tab-btn" data-tab="checklist">✅ Checklist</button>
+    <button class="tab-btn" data-tab="triggers">⚡ Gatilhos</button>
+    <button class="tab-btn" data-tab="repertoire">♟️ Repertório</button>
     <button class="tab-btn" data-tab="train">🎯 Treinar</button>
     <button class="tab-btn" data-tab="episodes" id="episodesTabBtn">📺 Episódios &amp; Busca</button>
     <button class="tab-btn" data-tab="protocol">📈 Curva &amp; Estudo</button>
@@ -2240,6 +2238,14 @@ function handleEpisodeKeydown(ev, num) {
   }
 }
 
+function formatEpisodeRating(e) {
+  const ri = Number(e.rating_inicial) || 0;
+  const rf = Number(e.rating_final) || 0;
+  if (ri > 0 && rf > 0) return ri === rf ? String(rf) : `${ri} → ${rf}`;
+  if (rf > 0 || ri > 0) return String(rf || ri);
+  return "";
+}
+
 function renderEpisodes(onReady = null) {
   if (!fullEpisodes) {
     ensureFullEpisodes()
@@ -2323,6 +2329,8 @@ function renderEpisodes(onReady = null) {
       </div>
     ` : "";
 
+    const ratingText = formatEpisodeRating(e);
+
     return `
       <div class="ep-item" id="ep-card-${e.num}">
         <div class="ep-summary" role="button" tabindex="0" aria-expanded="false" onclick="toggleEpisode(${e.num})" onkeydown="handleEpisodeKeydown(event, ${e.num})">
@@ -2332,7 +2340,7 @@ function renderEpisodes(onReady = null) {
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             ${badgesHtml}
-            <span class="ep-rating-txt">${e.rating_inicial} → ${e.rating_final}</span>
+            ${ratingText ? `<span class="ep-rating-txt">${ratingText}</span>` : ""}
             <button class="icon-link-btn" title="Copiar link direto para este episódio" onclick="event.stopPropagation(); copyShareLink({ tab: 'episodes', season: '${esc(currentSeason)}', ep: ${e.num} }, '${esc((getActiveSeason()?.code || 'S07'))} Ep ${String(e.num).padStart(3, "0")}')">🔗</button>
             <a class="ep-chip" href="${e.url}" target="_blank" rel="noopener" onclick="event.stopPropagation()">▶ YouTube</a>
           </div>
@@ -2592,7 +2600,8 @@ function buildRatingCurveSvg(episodes) {
     const isMilestone = milestoneNums.has(e.num);
     const rRad = isMilestone ? 4.2 : 2.6;
     const col = isMilestone ? bandColor(e.rating_final || e.eff_rating) : "#E2E8F0";
-    const titleAttr = esc(`Ep ${String(e.num).padStart(3, "0")} (${e.rating_inicial}→${e.rating_final}) — ${e.short_title}`);
+    const rTxt = formatEpisodeRating(e);
+    const titleAttr = esc(rTxt ? `Ep ${String(e.num).padStart(3, "0")} (${rTxt}) — ${e.short_title}` : `Ep ${String(e.num).padStart(3, "0")} — ${e.short_title}`);
     out.push(`<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${rRad}" fill="${col}" stroke="#0B1120" stroke-width="1" class="chart-dot" data-ep="${e.num}" data-url="${esc(e.url)}"><title>${titleAttr}</title></circle>`);
   }
 
