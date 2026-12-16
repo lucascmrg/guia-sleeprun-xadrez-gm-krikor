@@ -857,7 +857,7 @@ footer {
 <button id="homeFab" class="home-fab" title="Voltar ao início da página" aria-label="Voltar ao início da página" onclick="goHome()">🏠</button>
 
 <footer>
-  Compilado integralmente dos <strong>1.219 episódios</strong> das <strong>8 temporadas (S01–S08)</strong> da <strong>SleepRun (GM Krikor Mekhitarian)</strong> para o grupo <strong>Fundamentos de Xadrez</strong> • Funciona offline — as transcrições de cada temporada ficam disponíveis offline após o primeiro acesso.
+  Compilado integralmente dos <strong>1.219 episódios</strong> das <strong>8 temporadas (S01–S08)</strong> da <strong>SleepRun (GM Krikor Mekhitarian)</strong> para o grupo <strong>Fundamentos de Xadrez</strong>
 </footer>
 
 <script>
@@ -1451,14 +1451,6 @@ function showToast(msg) {
   el.classList.add("show");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove("show"), 2200);
-}
-
-function showUpdateToast() {
-  const el = document.getElementById("toast");
-  if (!el) return;
-  clearTimeout(toastTimer);
-  el.innerHTML = `✨ Nova versão pronta! <button class="toast-btn" onclick="window.location.reload()">Atualizar</button>`;
-  el.classList.add("show");
 }
 
 function copyText(text, successMsg) {
@@ -2703,7 +2695,7 @@ if (homeFab) {
 
 window.addEventListener("hashchange", () => applyHashRoute(false));
 
-// PWA Install button + Service Worker registration (only on http/https)
+// PWA Install button (instalar na tela inicial continua funcionando sem service worker)
 const installBtn = document.getElementById("installAppBtn");
 window.addEventListener("beforeinstallprompt", ev => {
   ev.preventDefault();
@@ -2729,22 +2721,6 @@ if (installBtn) {
 window.addEventListener("appinstalled", () => {
   if (installBtn) installBtn.style.display = "none";
 });
-
-if ("serviceWorker" in navigator && (window.location.protocol === "https:" || window.location.protocol === "http:")) {
-  window.addEventListener("load", () => {
-    navigator.serviceWorker.register("./sw.js").then(reg => {
-      reg.addEventListener("updatefound", () => {
-        const nw = reg.installing;
-        if (!nw) return;
-        nw.addEventListener("statechange", () => {
-          if (nw.state === "installed" && navigator.serviceWorker.controller) {
-            showUpdateToast();
-          }
-        });
-      });
-    }).catch(() => {});
-  });
-}
 
 /* ===================== TREINAR: carregamento sob demanda ===================== */
 /* Fase 3 (tabuleiro interativo/puzzle/repertório) e Fase 4 (revisão espaçada)
