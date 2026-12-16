@@ -1392,22 +1392,32 @@ function findBestKrikorRepertoireMatch(moves, userSide) {
       const ob = boards[r.board_idx];
       if (!ob || !Array.isArray(ob.steps) || ob.steps.length < 2) continue;
       // ob.steps[0] é a posição inicial ("Início"); os lances de verdade da
-      // linha começam em steps[1]. linePositions[i] = posição depois do
-      // (i+1)-ésimo lance da linha, alinhado com userPositions[i].
+      // linha começam em steps[1].
       const lineSteps = ob.steps.slice(1);
       const linePositions = lineSteps.map(s => normPosition(s.full_fen));
-      let common = 0;
-      while (
-        common < userPositions.length &&
-        common < linePositions.length &&
-        userPositions[common] === linePositions[common]
-      ) {
-        common++;
+
+      // Compara TODAS as posições da partida do usuário contra TODAS as
+      // posições da linha (não alinhadas pelo mesmo índice de lance) --
+      // fica com a posição da LINHA mais profunda que aparece em algum
+      // lance do usuário, não importa em qual lance. É isso que pega
+      // transposições: "1.Cf3 Cc6 2.e4 e5 3.d4 exd4 4.Cxd4" chega na
+      // posição do 4º meio-lance da Escocesa mesmo sem ter jogado
+      // 1.e4/2.Cf3/3.d4 na mesma ordem da linha catalogada.
+      let lineIdx = -1;
+      let userIdx = -1;
+      for (let li = 0; li < linePositions.length; li++) {
+        const ui = userPositions.indexOf(linePositions[li]);
+        if (ui !== -1 && li > lineIdx) {
+          lineIdx = li;
+          userIdx = ui;
+        }
       }
-      if (common < 2) continue;
+      if (lineIdx < 1) continue; // exige ao menos 2 meio-lances em comum
+
+      const common = lineIdx + 1;
       if (!best || common > best.common) {
-        const nextLineLabel = lineSteps[common] ? lineSteps[common].label : null;
-        const playedMove = moves[common] ? moves[common].sanPt : null;
+        const nextLineLabel = lineSteps[lineIdx + 1] ? lineSteps[lineIdx + 1].label : null;
+        const playedMove = moves[userIdx + 1] ? moves[userIdx + 1].sanPt : null;
         best = {
           seasonId,
           vs: r.vs,
@@ -1418,7 +1428,11 @@ function findBestKrikorRepertoireMatch(moves, userSide) {
           lineLen: linePositions.length,
           nextLineMove: nextLineLabel,
           playedMove,
-          deviatedByUser: moves[common] ? moves[common].color === userSide : false,
+          // Último lance do USUÁRIO (não da linha) em que a posição em
+          // comum mais profunda foi alcançada -- usado para posicionar o
+          // tabuleiro e para decidir quais lances do usuário "fazem parte"
+          // da linha do repertório (ver detectKrikorTriggersAndTactics).
+          matchedUserPly: userIdx + 1,
         };
       }
     }
@@ -1426,11 +1440,17 @@ function findBestKrikorRepertoireMatch(moves, userSide) {
   return best;
 }
 
-function detectKrikorTriggersAndTactics(moves, userSide) {
+// Checagem tática: só o que dá para VERIFICAR de fato com chess.js (mate em
+// 1 disponível/permitido, de verdade -- não um heurístico de "peça
+// pendurada" por valor de peça, que gera falsos positivos (ex.: recomendar
+// um lance que é PIOR pela avaliação do motor só porque "ganha a torre",
+// ignorando a resposta do adversário) e falsos positivos em trocas normais
+// (ex.: capturas simétricas, roque, lances de teoria do próprio repertório
+// do Krikor). Para tática lance a lance de verdade, a UI manda abrir a
+// partida no Chess.com ou no Lichess -- ver renderTrainAnalyzePanel().
+function detectKrikorTriggersAndTactics(moves, userSide, repMatch) {
   const krikorNotes = [];
   const tacticalAlerts = [];
-  const PIECE_VAL = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 99 };
-  const PIECE_NAME_PT = { p: "peão", n: "cavalo", b: "bispo", r: "torre", q: "dama" };
 
   function movePrefix(m) {
     return `Lance ${Math.ceil(m.ply / 2)}${m.color === "w" ? "." : "..."}`;
@@ -1439,7 +1459,8 @@ function detectKrikorTriggersAndTactics(moves, userSide) {
   // Mate em 1 disponível para quem tem a vez na posição `fen` (null se não
   // houver nenhum). Usado tanto para "o usuário deixou passar um mate em 1"
   // (fenBefore do lance do usuário) quanto para "o lance do usuário permitiu
-  // mate em 1 do adversário" (fenAfter do lance do usuário).
+  // mate em 1 do adversário" (fenAfter do lance do usuário). Resultado
+  // sempre verificado jogando o lance e checando isCheckmate() de verdade.
   function findMateIn1(fen) {
     const board = new ChessJS.Chess(fen);
     for (const cand of board.moves({ verbose: true })) {
@@ -1451,26 +1472,13 @@ function detectKrikorTriggersAndTactics(moves, userSide) {
     return null;
   }
 
-  // Melhor ganho de material disponível para quem tem a vez em `fen`, com
-  // checagem de troca simples: captura, depois verifica se o outro lado tem
-  // como recapturar na MESMA casa. Sem recaptura -> peça/peão "de graça"
-  // (ganho = valor cheio da peça capturada). Com recaptura -> desconta o
-  // valor da peça que capturou (ela também cai na resposta).
-  function bestCaptureGain(fen) {
-    const board = new ChessJS.Chess(fen);
-    let best = null;
-    for (const cap of board.moves({ verbose: true }).filter(cm => cm.captured)) {
-      const gained = PIECE_VAL[cap.captured] || 0;
-      const t = new ChessJS.Chess(fen);
-      t.move(cap);
-      const canRecapture = t.moves({ verbose: true }).some(r => r.captured && r.to === cap.to);
-      const net = canRecapture ? gained - (PIECE_VAL[cap.piece] || 0) : gained;
-      if (net >= 1 && (!best || net > best.net)) {
-        best = { move: cap, net, capturedPiece: cap.captured, free: !canRecapture };
-      }
-    }
-    return best;
-  }
+  // Lance do usuário é considerado "dentro da linha do repertório" quando
+  // seu ply está no trecho que levou à posição em comum mais profunda
+  // encontrada por findBestKrikorRepertoireMatch -- gatilhos estruturais
+  // (dama cedo, peão de f antes do roque) só disparam FORA desse trecho,
+  // para não marcar como erro um lance que é o próprio plano do Krikor
+  // (ex.: 8.f3 no Ataque Inglês da Siciliana).
+  const matchedUserPly = repMatch ? repMatch.matchedUserPly : 0;
 
   let castledPly = null;
   let earlyQueenPly = null;
@@ -1483,15 +1491,16 @@ function detectKrikorTriggersAndTactics(moves, userSide) {
     if (m.sanEn === "O-O" || m.sanEn === "O-O-O") {
       if (castledPly === null) castledPly = m.ply;
     }
-    if (m.piece === "q" && m.ply <= 10 && earlyQueenPly === null) {
-      earlyQueenPly = m.ply;
-    }
-    if (m.piece === "p" && (m.from === "f2" || m.from === "f7") && castledPly === null && fPawnMovedBeforeCastle === null) {
-      fPawnMovedBeforeCastle = m;
+    if (m.ply > matchedUserPly) {
+      if (m.piece === "q" && m.ply <= 10 && earlyQueenPly === null) {
+        earlyQueenPly = m.ply;
+      }
+      if (m.piece === "p" && (m.from === "f2" || m.from === "f7") && castledPly === null && fPawnMovedBeforeCastle === null) {
+        fPawnMovedBeforeCastle = m;
+      }
     }
 
-    // (c) Antes do lance: o usuário deixou passar um mate em 1 ou uma
-    // captura que ganhava material (jogou outra coisa em vez disso)?
+    // O usuário deixou passar um mate em 1 disponível (jogou outra coisa)?
     const missedMate = findMateIn1(m.fenBefore);
     if (missedMate && missedMate.san !== m.sanEn) {
       tacticalAlerts.push({
@@ -1499,21 +1508,9 @@ function detectKrikorTriggersAndTactics(moves, userSide) {
         kind: "missed-mate",
         text: `${movePrefix(m)} ${m.sanPt}: havia xeque-mate em 1 com ${toPtSan(missedMate.san)}.`,
       });
-    } else {
-      const missedCap = bestCaptureGain(m.fenBefore);
-      if (missedCap && missedCap.move.san !== m.sanEn) {
-        const pName = PIECE_NAME_PT[missedCap.capturedPiece] || "peça";
-        tacticalAlerts.push({
-          ply: m.ply,
-          kind: "missed-capture",
-          text: `${movePrefix(m)} ${m.sanPt}: havia ${toPtSan(missedCap.move.san)}, ganhando ${pName}${missedCap.free ? " de graça" : ""}.`,
-        });
-      }
     }
 
-    // (b) Depois do lance: o usuário permitiu mate em 1 ou deixou
-    // peça/peão capturável de graça (ou com ganho de material) para o
-    // adversário na resposta?
+    // O lance do usuário permitiu mate em 1 do adversário?
     const allowedMate = findMateIn1(m.fenAfter);
     if (allowedMate) {
       tacticalAlerts.push({
@@ -1521,21 +1518,12 @@ function detectKrikorTriggersAndTactics(moves, userSide) {
         kind: "mate",
         text: `${movePrefix(m)} ${m.sanPt}: permite xeque-mate em 1 do adversário com ${toPtSan(allowedMate.san)}.`,
       });
-    } else {
-      const hang = bestCaptureGain(m.fenAfter);
-      if (hang) {
-        const pName = PIECE_NAME_PT[hang.capturedPiece] || "peça";
-        tacticalAlerts.push({
-          ply: m.ply,
-          kind: "hang",
-          text: `${movePrefix(m)} ${m.sanPt}: deixa ${pName} capturável${hang.free ? " de graça" : " com ganho de material"} (${toPtSan(hang.move.san)}).`,
-        });
-      }
     }
   }
 
-  // (a) Fim de jogo, independente do lado escolhido pelo usuário: diz se
-  // houve xeque-mate e quem o aplicou.
+  // Fim de jogo, independente do lado escolhido pelo usuário: diz se houve
+  // xeque-mate e quem o aplicou (verificado com isCheckmate(), não inferido
+  // do "#" do SAN).
   if (lastMove) {
     const endBoard = new ChessJS.Chess(lastMove.fenAfter);
     const isMate = typeof endBoard.isCheckmate === "function" ? endBoard.isCheckmate() : endBoard.in_checkmate();
@@ -1546,16 +1534,13 @@ function detectKrikorTriggersAndTactics(moves, userSide) {
   }
 
   if (moves.length >= 20 && castledPly === null) {
-    krikorNotes.push("Rei sem roque após o lance 10: o Krikor insiste em colocar o rei em segurança cedo antes de abrir o centro.");
+    krikorNotes.push("Atenção: rei sem roque após o lance 10 — o Krikor insiste em colocar o rei em segurança cedo antes de abrir o centro.");
   }
   if (earlyQueenPly !== null) {
-    krikorNotes.push(`Dama movida cedo (${Math.ceil(earlyQueenPly / 2)}º lance): cuidado para não perder tempos fugindo de peças menores.`);
+    krikorNotes.push(`Atenção: dama movida cedo (${Math.ceil(earlyQueenPly / 2)}º lance), fora da linha do repertório mapeada — cuidado para não perder tempos fugindo de peças menores.`);
   }
   if (fPawnMovedBeforeCastle !== null) {
-    krikorNotes.push(`Avanço do peão de f (${fPawnMovedBeforeCastle.sanPt}) antes do roque: enfraquece a diagonal do rei — gatilho clássico do Krikor.`);
-  }
-  if (tacticalAlerts.some(a => a.kind === "hang")) {
-    krikorNotes.push("Peças sem defesa no tabuleiro: aplique o checklist pré-lance ('O que o adversário ameaça agora?' e 'Tem peça solta?').");
+    krikorNotes.push(`Atenção: avanço do peão de f (${fPawnMovedBeforeCastle.sanPt}) antes do roque, fora da linha do repertório mapeada — enfraquece a diagonal do rei.`);
   }
   if (!krikorNotes.length) {
     krikorNotes.push("Desenvolvimento disciplinado sem alertas estruturais óbvios — confira o plano da abertura acima e os lances críticos no tabuleiro.");
@@ -1579,7 +1564,7 @@ function runUserGameAnalysis(overridePgn = null) {
     return;
   }
   const repMatch = findBestKrikorRepertoireMatch(parsed.moves, ANALYZE_STATE.userSide);
-  const { krikorNotes, tacticalAlerts } = detectKrikorTriggersAndTactics(parsed.moves, ANALYZE_STATE.userSide);
+  const { krikorNotes, tacticalAlerts } = detectKrikorTriggersAndTactics(parsed.moves, ANALYZE_STATE.userSide, repMatch);
   ANALYZE_STATE.error = "";
   ANALYZE_STATE.result = {
     moves: parsed.moves,
@@ -1588,7 +1573,7 @@ function runUserGameAnalysis(overridePgn = null) {
     krikorNotes,
     tacticalAlerts,
   };
-  ANALYZE_STATE.step = Math.min(repMatch ? repMatch.common : parsed.moves.length, parsed.moves.length);
+  ANALYZE_STATE.step = Math.min(repMatch ? repMatch.matchedUserPly : parsed.moves.length, parsed.moves.length);
   ANALYZE_STATE.flipped = ANALYZE_STATE.userSide === "b";
   renderTrainAnalyzePanel();
 }
@@ -1649,6 +1634,7 @@ function renderTrainAnalyzePanel() {
     const board = new ChessJS.Chess(fenNow);
     const boardSvg = renderInteractiveBoardSvg(board, st.flipped, null, [], [], 340, "noopAnalyzeSq");
     const chesscomHref = "https://www.chess.com/analysis?fen=" + encodeURIComponent(fenNow);
+    const lichessHref = "https://lichess.org/analysis?fen=" + encodeURIComponent(fenNow);
     const rm = res.repMatch;
 
     const krikorRepHtml = rm ? `
@@ -1659,8 +1645,8 @@ function renderTrainAnalyzePanel() {
       <p style="margin:0 0 6px;font-size:13px;color:#CBD5E1">
         ${rm.nextLineMove
           ? (rm.playedMove
-            ? `Bateu nos primeiros <strong>${rm.common}</strong> meio-lances. No lance ${Math.ceil((rm.common + 1) / 2)}, foi jogado <strong>${esc(rm.playedMove)}</strong>; a linha do Krikor segue com <strong>${esc(rm.nextLineMove)}</strong>.`
-            : `Bateu nos primeiros <strong>${rm.common}</strong> meio-lances; continuação do guia: <strong>${esc(rm.nextLineMove)}</strong>.`)
+            ? `Sua partida passou pela posição do <strong>${rm.common}º</strong> meio-lance da linha do Krikor (seu lance ${Math.ceil(rm.matchedUserPly / 2)}${rm.matchedUserPly % 2 === 1 ? "." : "..."}). Na linha, a continuação seria <strong>${esc(rm.nextLineMove)}</strong>; você jogou <strong>${esc(rm.playedMove)}</strong>.`
+            : `Sua partida passou pela posição do <strong>${rm.common}º</strong> meio-lance da linha do Krikor; continuação do guia: <strong>${esc(rm.nextLineMove)}</strong>.`)
           : `Sua partida seguiu integralmente os <strong>${rm.lineLen}</strong> meio-lances desta linha do repertório.`}
       </p>
       <p style="margin:0 0 4px;font-size:13px;color:#CBD5E1"><strong>Plano do Krikor:</strong> ${esc(rm.plan)}</p>
@@ -1674,7 +1660,7 @@ function renderTrainAnalyzePanel() {
 
     const tacticsHtml = res.tacticalAlerts.length
       ? `<ul style="margin:6px 0 8px;padding-left:18px;font-size:13px;color:#CBD5E1">${res.tacticalAlerts.map(a => `<li>${esc(a.text)}</li>`).join("")}</ul>`
-      : `<p style="margin:6px 0 8px;font-size:13px;color:#CBD5E1">Nenhum mate em 1 perdido ou peça pendurada óbvia detectada na checagem rápida.</p>`;
+      : `<p style="margin:6px 0 8px;font-size:13px;color:#CBD5E1">Nenhum mate em 1 perdido ou permitido detectado.</p>`;
 
     resultHtml = `
       <div class="rep-body" style="margin-top:14px">
@@ -1699,10 +1685,12 @@ function renderTrainAnalyzePanel() {
             </ul>
           </div>
           <div class="analyze-engine-box">
-            <h4 style="margin:0 0 4px;font-size:14px;color:var(--muted)">🤖 Apoio tático &amp; Stockfish (outras saídas)</h4>
+            <h4 style="margin:0 0 4px;font-size:14px;color:var(--muted)">🤖 Apoio do motor (outras saídas)</h4>
+            <p style="margin:0 0 6px;font-size:13px;color:#CBD5E1">Para a análise tática lance a lance, abra a partida no Chess.com ou no Lichess.</p>
             ${tacticsHtml}
             <div class="action-row">
-              <a class="chesscom-btn" href="${chesscomHref}" target="_blank" rel="noopener">♟️ Abrir posição atual no Stockfish (Chess.com)</a>
+              <a class="chesscom-btn" href="${chesscomHref}" target="_blank" rel="noopener">♟️ Abrir posição atual no Chess.com</a>
+              <a class="chesscom-btn" href="${lichessHref}" target="_blank" rel="noopener">♞ Abrir posição atual no Lichess</a>
               <button class="mini-action-btn" type="button" onclick="copyFen('${esc(fenNow)}')">📋 Copiar FEN</button>
             </div>
           </div>
