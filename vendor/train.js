@@ -852,6 +852,7 @@ document.querySelectorAll("[data-trainmode]").forEach(btn => {
     const repPanel = document.getElementById("trainRepertoirePanel");
     const krikorPanel = document.getElementById("trainKrikorPanel");
     const reviewPanel = document.getElementById("trainReviewPanel");
+    const analyzePanel = document.getElementById("trainAnalyzePanel");
     if (puzzlePanel) puzzlePanel.style.display = currentTrainMode === "puzzle" ? "" : "none";
     if (repPanel) repPanel.style.display = currentTrainMode === "repertoire" ? "" : "none";
     if (krikorPanel) {
@@ -861,6 +862,10 @@ document.querySelectorAll("[data-trainmode]").forEach(btn => {
     if (reviewPanel) {
       reviewPanel.style.display = currentTrainMode === "review" ? "" : "none";
       if (currentTrainMode === "review") renderTrainReviewPanel();
+    }
+    if (analyzePanel) {
+      analyzePanel.style.display = currentTrainMode === "analyze" ? "" : "none";
+      if (currentTrainMode === "analyze") renderTrainAnalyzePanel();
     }
   });
 });
@@ -1269,4 +1274,383 @@ function confirmSrsReset() {
   REVIEW_POS = 0;
   renderTrainReviewPanel();
   showToast("Progresso de revisão zerado.");
+}
+
+/* ===================== ETAPA 6: ANALISE SUA PARTIDA ===================== */
+
+let ANALYZE_STATE = {
+  pgnText: "",
+  userSide: "w",
+  result: null,
+  step: 0,
+  flipped: false,
+  error: "",
+};
+
+const ANALYZE_EXAMPLES = [
+  {
+    label: "Exemplo 1 (Brancas • Escocesa)",
+    side: "w",
+    pgn: "1.e4 e5 2.Cf3 Cc6 3.d4 exd4 4.Cxd4 Bc5 5.Be3 Df6 6.c3 Cge7 7.Bc4 d6 8.O-O",
+  },
+  {
+    label: "Exemplo 2 (Pretas • Russa)",
+    side: "b",
+    pgn: "1.e4 e5 2.Cf3 Cf6 3.Cxe5 d6 4.Cf3 Cxe4 5.De2 De7 6.d3 Cf6 7.Bg5 Dxe2+ 8.Bxe2 Be7",
+  },
+];
+
+function ptSanToEn(tok) {
+  let s = tok.trim();
+  if (!s || s === "O-O" || s === "O-O-O" || s === "0-0" || s === "0-0-0") {
+    return s.replace(/0-0-0/g, "O-O-O").replace(/0-0/g, "O-O");
+  }
+  const map = { D: "Q", C: "N", T: "R", R: "K", B: "B" };
+  if (map[s[0]]) s = map[s[0]] + s.slice(1);
+  s = s.replace(/=([DCTR])/g, (_, p) => "=" + map[p]);
+  return s;
+}
+
+function parseUserGameInput(raw) {
+  const cleaned = String(raw || "")
+    .replace(/\[[^\]]*\]/g, " ")
+    .replace(/\{[^}]*\}/g, " ")
+    .replace(/;[^\n]*/g, " ")
+    .replace(/\d+\.{1,3}/g, " ")
+    .replace(/\b(1-0|0-1|1\/2-1\/2|\*)\b/g, " ")
+    .trim();
+  if (!cleaned) return { ok: false, error: "Cole um PGN ou uma sequência de lances para analisar." };
+
+  const tokens = cleaned.split(/\s+/).filter(Boolean);
+  const hasExplicitPt = tokens.some(t => /^[CDT]/.test(t) || /=[CDT]/.test(t));
+  const hasExplicitEn = tokens.some(t => /^[NQK]/.test(t) || /=[NQK]/.test(t));
+
+  const chess = new ChessJS.Chess();
+  const moves = [];
+  const fens = [chess.fen()];
+
+  for (let i = 0; i < tokens.length; i++) {
+    const rawTok = tokens[i].replace(/[!?]+$/g, "");
+    if (!rawTok) continue;
+    let mv = null;
+    const enCand = ptSanToEn(rawTok);
+    if (hasExplicitPt && !hasExplicitEn) {
+      try { mv = chess.move(enCand); } catch {}
+    } else if (hasExplicitEn && !hasExplicitPt) {
+      try { mv = chess.move(rawTok); } catch {}
+    } else {
+      try { mv = chess.move(enCand); } catch {}
+      if (!mv) {
+        try { mv = chess.move(rawTok); } catch {}
+      }
+    }
+    if (!mv) {
+      return {
+        ok: false,
+        error: `Lance inválido ou não reconhecido na posição ${i + 1}: "${rawTok}". Use notação algébrica em PT (ex.: 1.e4 e5 2.Cf3 Cc6) ou PGN padrão.`,
+      };
+    }
+    moves.push({
+      ply: i + 1,
+      color: mv.color,
+      sanEn: mv.san,
+      sanPt: toPtSan(mv.san),
+      from: mv.from,
+      to: mv.to,
+      piece: mv.piece,
+      fenBefore: fens[fens.length - 1],
+      fenAfter: chess.fen(),
+    });
+    fens.push(chess.fen());
+  }
+  if (!moves.length) return { ok: false, error: "Nenhum lance válido encontrado." };
+  return { ok: true, moves, fens };
+}
+
+function findBestKrikorRepertoireMatch(moves, userSide) {
+  const repMap = DATA.repertoireBySeason || {};
+  const boards = DATA.openingBoards || [];
+  let best = null;
+
+  for (const [seasonId, list] of Object.entries(repMap)) {
+    const targetSideLabel = userSide === "w" ? "Brancas" : "Pretas";
+    for (const r of list || []) {
+      if (r.side !== targetSideLabel) continue;
+      const ob = boards[r.board_idx];
+      if (!ob || !Array.isArray(ob.steps) || ob.steps.length < 2) continue;
+      const lineSans = ob.steps.slice(1).map(s => s.move).filter(Boolean);
+      let common = 0;
+      while (common < moves.length && common < lineSans.length && moves[common].sanEn === lineSans[common]) {
+        common++;
+      }
+      if (common < 2) continue;
+      if (!best || common > best.common) {
+        const nextLineMove = lineSans[common] ? toPtSan(lineSans[common]) : null;
+        const playedMove = moves[common] ? moves[common].sanPt : null;
+        best = {
+          seasonId,
+          vs: r.vs,
+          plan: r.plan,
+          trap: r.trap,
+          movesPt: toPtSan(r.moves || ""),
+          common,
+          lineLen: lineSans.length,
+          nextLineMove,
+          playedMove,
+          deviatedByUser: moves[common] ? moves[common].color === userSide : false,
+        };
+      }
+    }
+  }
+  return best;
+}
+
+function detectKrikorTriggersAndTactics(moves, userSide) {
+  const krikorNotes = [];
+  const tacticalAlerts = [];
+  const PIECE_VAL = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 99 };
+  const PIECE_NAME_PT = { p: "peão", n: "cavalo", b: "bispo", r: "torre", q: "dama" };
+
+  let castledPly = null;
+  let earlyQueenPly = null;
+  let fPawnMovedBeforeCastle = null;
+
+  for (const m of moves) {
+    if (m.color !== userSide) continue;
+    if (m.sanEn === "O-O" || m.sanEn === "O-O-O") {
+      if (castledPly === null) castledPly = m.ply;
+    }
+    if (m.piece === "q" && m.ply <= 10 && earlyQueenPly === null) {
+      earlyQueenPly = m.ply;
+    }
+    if (m.piece === "p" && (m.from === "f2" || m.from === "f7") && castledPly === null && fPawnMovedBeforeCastle === null) {
+      fPawnMovedBeforeCastle = m;
+    }
+
+    // Apoio tatico 1-ply (Stockfish/tatica local via chess.js)
+    const beforeBoard = new ChessJS.Chess(m.fenBefore);
+    const legalBefore = beforeBoard.moves({ verbose: true });
+    let mateMove = null;
+    for (const cand of legalBefore) {
+      const t = new ChessJS.Chess(m.fenBefore);
+      t.move(cand);
+      const isMate = typeof t.isCheckmate === "function" ? t.isCheckmate() : t.in_checkmate();
+      if (isMate) { mateMove = cand.san; break; }
+    }
+    if (mateMove && mateMove !== m.sanEn) {
+      tacticalAlerts.push({
+        ply: m.ply,
+        kind: "mate",
+        text: `Lance ${Math.ceil(m.ply / 2)}${m.color === "w" ? "." : "..."} ${m.sanPt}: havia xeque-mate em 1 com ${toPtSan(mateMove)}.`,
+      });
+    }
+
+    const afterBoard = new ChessJS.Chess(m.fenAfter);
+    const oppMoves = afterBoard.moves({ verbose: true }).filter(om => om.captured);
+    let worstLoss = 0;
+    let worstCap = null;
+    for (const om of oppMoves) {
+      const capVal = PIECE_VAL[om.captured] || 0;
+      const attVal = PIECE_VAL[om.piece] || 0;
+      if (capVal > attVal && capVal >= 3) {
+        const gain = capVal - attVal;
+        if (gain > worstLoss) { worstLoss = gain; worstCap = om; }
+      }
+    }
+    if (worstCap) {
+      const pName = PIECE_NAME_PT[worstCap.captured] || "peça";
+      tacticalAlerts.push({
+        ply: m.ply,
+        kind: "hang",
+        text: `Lance ${Math.ceil(m.ply / 2)}${m.color === "w" ? "." : "..."} ${m.sanPt}: deixou ${pName} em ${worstCap.to} vulnerável a ${toPtSan(worstCap.san)}.`,
+      });
+    }
+  }
+
+  if (moves.length >= 20 && castledPly === null) {
+    krikorNotes.push("Rei sem roque após o lance 10: o Krikor insiste em colocar o rei em segurança cedo antes de abrir o centro.");
+  }
+  if (earlyQueenPly !== null) {
+    krikorNotes.push(`Dama movida cedo (${Math.ceil(earlyQueenPly / 2)}º lance): cuidado para não perder tempos fugindo de peças menores.`);
+  }
+  if (fPawnMovedBeforeCastle !== null) {
+    krikorNotes.push(`Avanço do peão de f (${fPawnMovedBeforeCastle.sanPt}) antes do roque: enfraquece a diagonal do rei — gatilho clássico do Krikor.`);
+  }
+  if (tacticalAlerts.some(a => a.kind === "hang")) {
+    krikorNotes.push("Peças sem defesa no tabuleiro: aplique o checklist pré-lance ('O que o adversário ameaça agora?' e 'Tem peça solta?').");
+  }
+  if (!krikorNotes.length) {
+    krikorNotes.push("Desenvolvimento disciplinado sem alertas estruturais óbvios — confira o plano da abertura acima e os lances críticos no tabuleiro.");
+  }
+
+  return { krikorNotes, tacticalAlerts: tacticalAlerts.slice(0, 6) };
+}
+
+function runUserGameAnalysis(overridePgn = null) {
+  if (overridePgn !== null) {
+    ANALYZE_STATE.pgnText = overridePgn;
+  } else {
+    const ta = document.getElementById("analyzePgnInput");
+    if (ta) ANALYZE_STATE.pgnText = ta.value;
+  }
+  const parsed = parseUserGameInput(ANALYZE_STATE.pgnText);
+  if (!parsed.ok) {
+    ANALYZE_STATE.error = parsed.error;
+    ANALYZE_STATE.result = null;
+    renderTrainAnalyzePanel();
+    return;
+  }
+  const repMatch = findBestKrikorRepertoireMatch(parsed.moves, ANALYZE_STATE.userSide);
+  const { krikorNotes, tacticalAlerts } = detectKrikorTriggersAndTactics(parsed.moves, ANALYZE_STATE.userSide);
+  ANALYZE_STATE.error = "";
+  ANALYZE_STATE.result = {
+    moves: parsed.moves,
+    fens: parsed.fens,
+    repMatch,
+    krikorNotes,
+    tacticalAlerts,
+  };
+  ANALYZE_STATE.step = Math.min(repMatch ? repMatch.common : parsed.moves.length, parsed.moves.length);
+  ANALYZE_STATE.flipped = ANALYZE_STATE.userSide === "b";
+  renderTrainAnalyzePanel();
+}
+
+function loadAnalyzeExample(idx) {
+  const ex = ANALYZE_EXAMPLES[idx];
+  if (!ex) return;
+  ANALYZE_STATE.userSide = ex.side;
+  runUserGameAnalysis(ex.pgn);
+}
+
+function setAnalyzeUserSide(side) {
+  ANALYZE_STATE.userSide = side;
+  ANALYZE_STATE.flipped = side === "b";
+  if (ANALYZE_STATE.result) {
+    runUserGameAnalysis();
+  } else {
+    renderTrainAnalyzePanel();
+  }
+}
+
+function stepAnalyzeBoard(delta) {
+  if (!ANALYZE_STATE.result) return;
+  const maxStep = ANALYZE_STATE.result.moves.length;
+  ANALYZE_STATE.step = Math.max(0, Math.min(maxStep, ANALYZE_STATE.step + delta));
+  renderTrainAnalyzePanel();
+}
+
+function setAnalyzeStep(step) {
+  if (!ANALYZE_STATE.result) return;
+  const maxStep = ANALYZE_STATE.result.moves.length;
+  ANALYZE_STATE.step = Math.max(0, Math.min(maxStep, step));
+  renderTrainAnalyzePanel();
+}
+
+function toggleAnalyzeFlip() {
+  ANALYZE_STATE.flipped = !ANALYZE_STATE.flipped;
+  renderTrainAnalyzePanel();
+}
+
+function noopAnalyzeSq() {}
+
+function renderTrainAnalyzePanel() {
+  const host = document.getElementById("trainAnalyzePanel");
+  if (!host) return;
+  const st = ANALYZE_STATE;
+
+  const examplesHtml = ANALYZE_EXAMPLES.map((ex, i) =>
+    `<button class="mini-action-btn" type="button" onclick="loadAnalyzeExample(${i})">${esc(ex.label)}</button>`
+  ).join("");
+
+  let resultHtml = "";
+  if (st.error) {
+    resultHtml = `<div class="puzzle-feedback wrong" role="alert">⚠️ ${esc(st.error)}</div>`;
+  } else if (st.result) {
+    const res = st.result;
+    const fenNow = res.fens[st.step] || res.fens[0];
+    const board = new ChessJS.Chess(fenNow);
+    const boardSvg = renderInteractiveBoardSvg(board, st.flipped, null, [], [], 340, "noopAnalyzeSq");
+    const chesscomHref = "https://www.chess.com/analysis?fen=" + encodeURIComponent(fenNow);
+    const rm = res.repMatch;
+
+    const krikorRepHtml = rm ? `
+      <p style="margin:0 0 6px;font-size:13.5px;color:#E2E8F0">
+        <strong>Linha mais próxima do Krikor (${esc(rm.seasonId.toUpperCase())}):</strong> ${esc(rm.vs)}
+        <span class="moves-code" style="margin-left:6px">${esc(rm.movesPt)}</span>
+      </p>
+      <p style="margin:0 0 6px;font-size:13px;color:#CBD5E1">
+        ${rm.nextLineMove
+          ? (rm.playedMove
+            ? `Bateu nos primeiros <strong>${rm.common}</strong> meio-lances. No lance ${Math.ceil((rm.common + 1) / 2)}, foi jogado <strong>${esc(rm.playedMove)}</strong>; a linha do Krikor segue com <strong>${esc(rm.nextLineMove)}</strong>.`
+            : `Bateu nos primeiros <strong>${rm.common}</strong> meio-lances; continuação do guia: <strong>${esc(rm.nextLineMove)}</strong>.`)
+          : `Sua partida seguiu integralmente os <strong>${rm.lineLen}</strong> meio-lances desta linha do repertório.`}
+      </p>
+      <p style="margin:0 0 4px;font-size:13px;color:#CBD5E1"><strong>Plano do Krikor:</strong> ${esc(rm.plan)}</p>
+      ${rm.trap ? `<p style="margin:0;font-size:12.5px;color:#FCD34D"><strong>Armadilha / atenção:</strong> ${esc(rm.trap)}</p>` : ""}
+    ` : `<p style="margin:0;font-size:13px;color:#CBD5E1">Abertura fora das linhas principais mapeadas no repertório do Krikor para o lado escolhido — aplique os princípios gerais abaixo.</p>`;
+
+    const movesHtml = res.moves.map((m, idx) => {
+      const numPrefix = m.color === "w" ? `${Math.ceil(m.ply / 2)}.` : (idx === 0 ? `${Math.ceil(m.ply / 2)}...` : "");
+      return `<button type="button" class="analyze-move-btn ${st.step === m.ply ? "active" : ""}" onclick="setAnalyzeStep(${m.ply})">${esc(numPrefix + m.sanPt)}</button>`;
+    }).join("");
+
+    const tacticsHtml = res.tacticalAlerts.length
+      ? `<ul style="margin:6px 0 8px;padding-left:18px;font-size:13px;color:#CBD5E1">${res.tacticalAlerts.map(a => `<li>${esc(a.text)}</li>`).join("")}</ul>`
+      : `<p style="margin:6px 0 8px;font-size:13px;color:#CBD5E1">Nenhum mate em 1 perdido ou peça pendurada óbvia detectada na checagem rápida.</p>`;
+
+    resultHtml = `
+      <div class="rep-body" style="margin-top:14px">
+        <div class="rep-board-col">
+          ${boardSvg}
+          <div class="board-ctrl-bar">
+            <button class="bctrl-btn" type="button" onclick="setAnalyzeStep(0)" ${st.step === 0 ? "disabled" : ""} title="Início">⏮</button>
+            <button class="bctrl-btn" type="button" onclick="stepAnalyzeBoard(-1)" ${st.step === 0 ? "disabled" : ""} title="Anterior">◀</button>
+            <button class="bctrl-btn" type="button" onclick="stepAnalyzeBoard(1)" ${st.step >= res.moves.length ? "disabled" : ""} title="Próximo">▶</button>
+            <button class="bctrl-btn" type="button" onclick="setAnalyzeStep(${res.moves.length})" ${st.step >= res.moves.length ? "disabled" : ""} title="Final">⏭</button>
+            <button class="bctrl-btn" type="button" onclick="toggleAnalyzeFlip()" title="Inverter tabuleiro">⇄</button>
+            <span class="bctrl-step">${st.step}/${res.moves.length}</span>
+          </div>
+          <div class="analyze-moves-list">${movesHtml}</div>
+        </div>
+        <div>
+          <div class="analyze-krikor-box">
+            <h3 style="margin:0 0 8px;font-size:15px;color:#4ADE80">💡 A ideia do Krikor em 1º lugar</h3>
+            ${krikorRepHtml}
+            <ul style="margin:8px 0 0;padding-left:18px;font-size:13px;color:#E2E8F0">
+              ${res.krikorNotes.map(n => `<li>${esc(n)}</li>`).join("")}
+            </ul>
+          </div>
+          <div class="analyze-engine-box">
+            <h4 style="margin:0 0 4px;font-size:14px;color:var(--muted)">🤖 Apoio tático &amp; Stockfish (outras saídas)</h4>
+            ${tacticsHtml}
+            <div class="action-row">
+              <a class="chesscom-btn" href="${chesscomHref}" target="_blank" rel="noopener">♟️ Abrir posição atual no Stockfish (Chess.com)</a>
+              <button class="mini-action-btn" type="button" onclick="copyFen('${esc(fenNow)}')">📋 Copiar FEN</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  host.innerHTML = `
+    <div class="card">
+      <h2 style="margin:0 0 6px;font-size:18px">🔍 Analise sua partida</h2>
+      <p style="margin:0 0 10px;font-size:13.5px;color:#CBD5E1">
+        Cole seu PGN ou sequência de lances (em português como <code>1.e4 e5 2.Cf3 Cc6</code> ou em inglês).
+        Mostramos primeiro a ideia e os gatilhos do Krikor, e depois o apoio tático.
+      </p>
+      <div class="action-row" style="margin-bottom:8px">
+        <span style="font-size:12.5px;color:var(--muted);font-weight:700">Você jogou de:</span>
+        <button type="button" class="filter-pill ${st.userSide === "w" ? "active" : ""}" onclick="setAnalyzeUserSide('w')">♔ Brancas</button>
+        <button type="button" class="filter-pill ${st.userSide === "b" ? "active" : ""}" onclick="setAnalyzeUserSide('b')">♚ Pretas</button>
+        ${examplesHtml}
+      </div>
+      <textarea id="analyzePgnInput" class="analyze-textarea" placeholder="Ex.: 1.e4 e5 2.Cf3 Cc6 3.d4 exd4 4.Cxd4...">${esc(st.pgnText)}</textarea>
+      <div class="action-row" style="margin-top:8px">
+        <button type="button" class="btn btn-primary" onclick="runUserGameAnalysis()">🔍 Analisar partida</button>
+      </div>
+      ${resultHtml}
+    </div>
+  `;
 }
