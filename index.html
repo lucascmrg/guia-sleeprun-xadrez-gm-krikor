@@ -1415,6 +1415,27 @@ function truncatedOpeningMovesPt(firstMovesPt, pliesMatched) {
   return tokens.slice(0, n).join(" ");
 }
 
+// g.result vem cru do pipeline (alguns valores sem acento, e um vindo direto
+// do código interno do chess.com -- "timevsinsufficient", um empate por
+// tempo contra material insuficiente) -- exibição apenas, não mude o dado.
+const RESULT_PT_DISPLAY = {
+  "vitoria": "vitória",
+  "empate (repeticao)": "empate (repetição)",
+  "timevsinsufficient": "empate (tempo × material insuficiente)",
+};
+function formatResultPt(result) {
+  const r = String(result || "");
+  if (Object.prototype.hasOwnProperty.call(RESULT_PT_DISPLAY, r)) return RESULT_PT_DISPLAY[r];
+  const known = [
+    "derrota (abandono)", "derrota (tempo)", "derrota (xeque-mate)",
+    "empate (material insuficiente)", "empate",
+  ];
+  if (!known.includes(r)) {
+    console.warn(`formatResultPt: valor de resultado desconhecido (exibido sem tradução): ${JSON.stringify(r)}`);
+  }
+  return r;
+}
+
 // Notação de xadrez em português para toda exibição ao usuário (K->R, Q->D,
 // R->T, B->B, N->C). Preserva x/+/#/=, promoção ("=Q" -> "=D") e roque
 // ("O-O"/"O-O-O", sem letra de peça para trocar). Os dados internos (SAN,
@@ -2309,7 +2330,7 @@ function buildRealGameBlockHtml(e) {
     <div class="phase-box">
       <strong>${esc(ORDINAIS_PT[i] || (i + 1) + "ª")} partida do episódio</strong> —
       Classificação técnica: ${esc(g.opening_name_pt)} · ${esc(truncMoves)},
-      Krikor de ${esc(g.krikor_color)}, ${esc(g.result)}<br>
+      Krikor de ${esc(g.krikor_color)}, ${esc(formatResultPt(g.result))}<br>
       <code>${esc(g.first_moves_pt)}</code><br>
       <a href="${esc(g.url)}" target="_blank" rel="noopener">Ver partida no Chess.com ▶</a>
     </div>
