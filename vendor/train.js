@@ -852,6 +852,7 @@ document.querySelectorAll("[data-trainmode]").forEach(btn => {
     const repPanel = document.getElementById("trainRepertoirePanel");
     const krikorPanel = document.getElementById("trainKrikorPanel");
     const reviewPanel = document.getElementById("trainReviewPanel");
+    const analyzePanel = document.getElementById("trainAnalyzePanel");
     if (puzzlePanel) puzzlePanel.style.display = currentTrainMode === "puzzle" ? "" : "none";
     if (repPanel) repPanel.style.display = currentTrainMode === "repertoire" ? "" : "none";
     if (krikorPanel) {
@@ -861,6 +862,10 @@ document.querySelectorAll("[data-trainmode]").forEach(btn => {
     if (reviewPanel) {
       reviewPanel.style.display = currentTrainMode === "review" ? "" : "none";
       if (currentTrainMode === "review") renderTrainReviewPanel();
+    }
+    if (analyzePanel) {
+      analyzePanel.style.display = currentTrainMode === "analyze" ? "" : "none";
+      if (currentTrainMode === "analyze") renderTrainAnalyzePanel();
     }
   });
 });
@@ -1269,4 +1274,499 @@ function confirmSrsReset() {
   REVIEW_POS = 0;
   renderTrainReviewPanel();
   showToast("Progresso de revisão zerado.");
+}
+
+/* ===================== ETAPA 6: ANALISE SUA PARTIDA ===================== */
+
+let ANALYZE_STATE = {
+  pgnText: "",
+  userSide: "w",
+  result: null,
+  step: 0,
+  flipped: false,
+  error: "",
+};
+
+const ANALYZE_EXAMPLES = [
+  {
+    label: "Exemplo 1 (Brancas • Escocesa)",
+    side: "w",
+    pgn: "1.e4 e5 2.Cf3 Cc6 3.d4 exd4 4.Cxd4 Bc5 5.Be3 Df6 6.c3 Cge7 7.Bc4 d6 8.O-O",
+  },
+  {
+    label: "Exemplo 2 (Pretas • Russa)",
+    side: "b",
+    pgn: "1.e4 e5 2.Cf3 Cf6 3.Cxe5 d6 4.Cf3 Cxe4 5.De2 De7 6.d3 Cf6 7.Bg5 Dxe2+ 8.Bxe2 Be7",
+  },
+];
+
+function ptSanToEn(tok) {
+  let s = tok.trim();
+  if (!s || s === "O-O" || s === "O-O-O" || s === "0-0" || s === "0-0-0") {
+    return s.replace(/0-0-0/g, "O-O-O").replace(/0-0/g, "O-O");
+  }
+  const map = { D: "Q", C: "N", T: "R", R: "K", B: "B" };
+  if (map[s[0]]) s = map[s[0]] + s.slice(1);
+  s = s.replace(/=([DCTR])/g, (_, p) => "=" + map[p]);
+  return s;
+}
+
+function parseUserGameInput(raw) {
+  const cleaned = String(raw || "")
+    .replace(/\[[^\]]*\]/g, " ")
+    .replace(/\{[^}]*\}/g, " ")
+    .replace(/;[^\n]*/g, " ")
+    .replace(/\d+\.{1,3}/g, " ")
+    .replace(/\b(1-0|0-1|1\/2-1\/2|\*)\b/g, " ")
+    .trim();
+  if (!cleaned) return { ok: false, error: "Cole um PGN ou uma sequência de lances para analisar." };
+
+  const tokens = cleaned.split(/\s+/).filter(Boolean);
+  const hasExplicitPt = tokens.some(t => /^[CDT]/.test(t) || /=[CDT]/.test(t));
+  const hasExplicitEn = tokens.some(t => /^[NQK]/.test(t) || /=[NQK]/.test(t));
+
+  const chess = new ChessJS.Chess();
+  const moves = [];
+  const fens = [chess.fen()];
+
+  for (let i = 0; i < tokens.length; i++) {
+    const rawTok = tokens[i].replace(/[!?]+$/g, "");
+    if (!rawTok) continue;
+    let mv = null;
+    const enCand = ptSanToEn(rawTok);
+    if (hasExplicitPt && !hasExplicitEn) {
+      try { mv = chess.move(enCand); } catch {}
+    } else if (hasExplicitEn && !hasExplicitPt) {
+      try { mv = chess.move(rawTok); } catch {}
+    } else {
+      try { mv = chess.move(enCand); } catch {}
+      if (!mv) {
+        try { mv = chess.move(rawTok); } catch {}
+      }
+    }
+    if (!mv) {
+      return {
+        ok: false,
+        error: `Lance inválido ou não reconhecido na posição ${i + 1}: "${rawTok}". Use notação algébrica em PT (ex.: 1.e4 e5 2.Cf3 Cc6) ou PGN padrão.`,
+      };
+    }
+    moves.push({
+      ply: i + 1,
+      color: mv.color,
+      sanEn: mv.san,
+      sanPt: toPtSan(mv.san),
+      from: mv.from,
+      to: mv.to,
+      piece: mv.piece,
+      fenBefore: fens[fens.length - 1],
+      fenAfter: chess.fen(),
+    });
+    fens.push(chess.fen());
+  }
+  if (!moves.length) return { ok: false, error: "Nenhum lance válido encontrado." };
+  return { ok: true, moves, fens };
+}
+
+// FEN sem os contadores de lance (campos 5/6 -- halfmove clock e fullmove
+// number): identifica a POSIÇÃO (tabuleiro + quem joga + roque + en passant),
+// não o texto do lance. Comparar por isso, em vez de texto de lance, é o que
+// permite pegar transposições (ex.: 1.Cf3 d5 2.d4 chega na mesma posição que
+// 1.d4 d5 2.Cf3, embora os lances sejam escritos diferente).
+function normPosition(fullFen) {
+  return String(fullFen || "").split(" ").slice(0, 4).join(" ");
+}
+
+function findBestKrikorRepertoireMatch(moves, userSide) {
+  const repMap = DATA.repertoireBySeason || {};
+  const boards = DATA.openingBoards || [];
+  let best = null;
+
+  // Posição do usuário após cada lance (índice 0 = após o 1º lance, igual à
+  // indexação de "moves").
+  const userPositions = moves.map(m => normPosition(m.fenAfter));
+
+  for (const [seasonId, list] of Object.entries(repMap)) {
+    const targetSideLabel = userSide === "w" ? "Brancas" : "Pretas";
+    for (const r of list || []) {
+      if (r.side !== targetSideLabel) continue;
+      const ob = boards[r.board_idx];
+      if (!ob || !Array.isArray(ob.steps) || ob.steps.length < 2) continue;
+      // ob.steps[0] é a posição inicial ("Início"); os lances de verdade da
+      // linha começam em steps[1].
+      const lineSteps = ob.steps.slice(1);
+      const linePositions = lineSteps.map(s => normPosition(s.full_fen));
+
+      // Compara TODAS as posições da partida do usuário contra TODAS as
+      // posições da linha (não alinhadas pelo mesmo índice de lance) --
+      // fica com a posição da LINHA mais profunda que aparece em algum
+      // lance do usuário, não importa em qual lance. É isso que pega
+      // transposições: "1.Cf3 Cc6 2.e4 e5 3.d4 exd4 4.Cxd4" chega na
+      // posição do 4º meio-lance da Escocesa mesmo sem ter jogado
+      // 1.e4/2.Cf3/3.d4 na mesma ordem da linha catalogada.
+      let lineIdx = -1;
+      let userIdx = -1;
+      for (let li = 0; li < linePositions.length; li++) {
+        const ui = userPositions.indexOf(linePositions[li]);
+        if (ui !== -1 && li > lineIdx) {
+          lineIdx = li;
+          userIdx = ui;
+        }
+      }
+      if (lineIdx < 1) continue; // exige ao menos 2 meio-lances em comum
+
+      const common = lineIdx + 1;
+      if (!best || common > best.common) {
+        const nextLineLabel = lineSteps[lineIdx + 1] ? lineSteps[lineIdx + 1].label : null;
+        const playedMove = moves[userIdx + 1] ? moves[userIdx + 1].sanPt : null;
+        best = {
+          seasonId,
+          vs: r.vs,
+          plan: r.plan,
+          trap: r.trap,
+          movesPt: toPtSan(r.moves || ""),
+          common,
+          lineLen: linePositions.length,
+          nextLineMove: nextLineLabel,
+          playedMove,
+          // Último lance do USUÁRIO (não da linha) em que a posição em
+          // comum mais profunda foi alcançada -- usado para posicionar o
+          // tabuleiro e para decidir quais lances do usuário "fazem parte"
+          // da linha do repertório (ver detectKrikorTriggersAndTactics).
+          matchedUserPly: userIdx + 1,
+        };
+      }
+    }
+  }
+  return best;
+}
+
+// Checagem tática: só o que dá para VERIFICAR de fato com chess.js (mate em
+// 1 disponível/permitido, de verdade -- não um heurístico de "peça
+// pendurada" por valor de peça, que gera falsos positivos (ex.: recomendar
+// um lance que é PIOR pela avaliação do motor só porque "ganha a torre",
+// ignorando a resposta do adversário) e falsos positivos em trocas normais
+// (ex.: capturas simétricas, roque, lances de teoria do próprio repertório
+// do Krikor). Para tática lance a lance de verdade, a UI manda abrir a
+// partida no Chess.com -- ver renderTrainAnalyzePanel().
+function detectKrikorTriggersAndTactics(moves, userSide, repMatch) {
+  const krikorNotes = [];
+  const tacticalAlerts = [];
+
+  function movePrefix(m) {
+    return `Lance ${Math.ceil(m.ply / 2)}${m.color === "w" ? "." : "..."}`;
+  }
+
+  // Um lance "fora da linha casada" ainda pode ser o próprio plano do
+  // Krikor descrito em PROSA no plan/trap (não materializado como passo do
+  // diagrama) -- ex.: "Contra 3.Cxe5: sempre 3...d6! (e 5...De7 contra
+  // 5.De2)" na Defesa Russa. Nesse caso o SAN do lance aparece literalmente
+  // no texto do plano/armadilha da linha casada, e o gatilho não deve
+  // disparar.
+  function movePartOfPlan(sanPt, rm) {
+    if (!rm) return false;
+    const txt = `${rm.plan || ""} ${rm.trap || ""}`;
+    const escaped = sanPt.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp("(^|[^A-Za-zÀ-ÿ0-9])" + escaped + "([^A-Za-zÀ-ÿ0-9]|$)");
+    return re.test(txt);
+  }
+
+  // Mate em 1 disponível para quem tem a vez na posição `fen` (null se não
+  // houver nenhum). Usado tanto para "o usuário deixou passar um mate em 1"
+  // (fenBefore do lance do usuário) quanto para "o lance do usuário permitiu
+  // mate em 1 do adversário" (fenAfter do lance do usuário). Resultado
+  // sempre verificado jogando o lance e checando isCheckmate() de verdade.
+  function findMateIn1(fen) {
+    const board = new ChessJS.Chess(fen);
+    for (const cand of board.moves({ verbose: true })) {
+      const t = new ChessJS.Chess(fen);
+      t.move(cand);
+      const isMate = typeof t.isCheckmate === "function" ? t.isCheckmate() : t.in_checkmate();
+      if (isMate) return cand;
+    }
+    return null;
+  }
+
+  // Lance do usuário é considerado "dentro da linha do repertório" quando
+  // seu ply está no trecho que levou à posição em comum mais profunda
+  // encontrada por findBestKrikorRepertoireMatch -- gatilhos estruturais
+  // (dama cedo, peão de f antes do roque) só disparam FORA desse trecho,
+  // para não marcar como erro um lance que é o próprio plano do Krikor
+  // (ex.: 8.f3 no Ataque Inglês da Siciliana).
+  const matchedUserPly = repMatch ? repMatch.matchedUserPly : 0;
+
+  let castledPly = null;
+  let castledType = null; // "short" | "long"
+  let earlyQueenPly = null;
+  let fPawnMovedBeforeCastle = null;
+  let lastMove = null;
+
+  for (const m of moves) {
+    lastMove = m;
+    if (m.color !== userSide) continue;
+    if (m.sanEn === "O-O" || m.sanEn === "O-O-O") {
+      if (castledPly === null) {
+        castledPly = m.ply;
+        castledType = m.sanEn === "O-O" ? "short" : "long";
+      }
+    }
+    if (m.ply > matchedUserPly && !movePartOfPlan(m.sanPt, repMatch)) {
+      if (m.piece === "q" && m.ply <= 10 && earlyQueenPly === null) {
+        earlyQueenPly = m.ply;
+      }
+      if (m.piece === "p" && (m.from === "f2" || m.from === "f7") && castledPly === null && fPawnMovedBeforeCastle === null) {
+        fPawnMovedBeforeCastle = m;
+      }
+    }
+
+    // O usuário deixou passar um mate em 1 disponível (jogou outra coisa)?
+    const missedMate = findMateIn1(m.fenBefore);
+    if (missedMate && missedMate.san !== m.sanEn) {
+      tacticalAlerts.push({
+        ply: m.ply,
+        kind: "missed-mate",
+        text: `${movePrefix(m)} ${m.sanPt}: havia xeque-mate em 1 com ${toPtSan(missedMate.san)}.`,
+      });
+    }
+
+    // O lance do usuário permitiu mate em 1 do adversário?
+    const allowedMate = findMateIn1(m.fenAfter);
+    if (allowedMate) {
+      tacticalAlerts.push({
+        ply: m.ply,
+        kind: "mate",
+        text: `${movePrefix(m)} ${m.sanPt}: permite xeque-mate em 1 do adversário com ${toPtSan(allowedMate.san)}.`,
+      });
+    }
+  }
+
+  // Fim de jogo, independente do lado escolhido pelo usuário: diz se houve
+  // xeque-mate e quem o aplicou (verificado com isCheckmate(), não inferido
+  // do "#" do SAN).
+  if (lastMove) {
+    const endBoard = new ChessJS.Chess(lastMove.fenAfter);
+    const isMate = typeof endBoard.isCheckmate === "function" ? endBoard.isCheckmate() : endBoard.in_checkmate();
+    if (isMate) {
+      const winnerLabel = lastMove.color === "w" ? "Brancas" : "Pretas";
+      krikorNotes.unshift(`Fim de jogo: xeque-mate aplicado pelas ${winnerLabel} no ${movePrefix(lastMove).toLowerCase()}${lastMove.sanPt}.`);
+    }
+  }
+
+  if (moves.length >= 20 && castledPly === null) {
+    krikorNotes.push("Atenção: rei sem roque após o lance 10 — o Krikor insiste em colocar o rei em segurança cedo antes de abrir o centro.");
+  }
+  if (earlyQueenPly !== null) {
+    krikorNotes.push(`Atenção: dama movida cedo (${Math.ceil(earlyQueenPly / 2)}º lance), fora da linha do repertório mapeada — cuidado para não perder tempos fugindo de peças menores.`);
+  }
+  if (fPawnMovedBeforeCastle !== null && castledType !== "long") {
+    krikorNotes.push(`Atenção: avanço do peão de f (${fPawnMovedBeforeCastle.sanPt}) antes do roque, fora da linha do repertório mapeada — enfraquece a diagonal do rei.`);
+  }
+  if (!krikorNotes.length) {
+    krikorNotes.push("Desenvolvimento disciplinado sem alertas estruturais óbvios — confira o plano da abertura acima e os lances críticos no tabuleiro.");
+  }
+
+  return { krikorNotes, tacticalAlerts: tacticalAlerts.slice(0, 6) };
+}
+
+// "1...e5 → Abertura Escocesa" -> "Abertura Escocesa" (nome curto da linha,
+// sem o lado do adversário, para a mensagem de coincidência curta).
+function krikorLineShortName(vs) {
+  const txt = String(vs || "");
+  const idx = txt.lastIndexOf("→");
+  return idx === -1 ? txt.trim() : txt.slice(idx + 1).trim();
+}
+
+// PGN padrão (notação em inglês, a que o Chess.com espera ao colar na
+// análise) a partir dos lances já parseados -- usado só para o botão
+// "Copiar PGN" do apoio do motor.
+function buildPgnMovetext(moves) {
+  const parts = [];
+  for (const m of moves) {
+    if (m.color === "w") parts.push(`${Math.ceil(m.ply / 2)}.${m.sanEn}`);
+    else if (parts.length === 0) parts.push(`${Math.ceil(m.ply / 2)}...${m.sanEn}`);
+    else parts.push(m.sanEn);
+  }
+  return parts.join(" ");
+}
+
+function runUserGameAnalysis(overridePgn = null) {
+  if (overridePgn !== null) {
+    ANALYZE_STATE.pgnText = overridePgn;
+  } else {
+    const ta = document.getElementById("analyzePgnInput");
+    if (ta) ANALYZE_STATE.pgnText = ta.value;
+  }
+  const parsed = parseUserGameInput(ANALYZE_STATE.pgnText);
+  if (!parsed.ok) {
+    ANALYZE_STATE.error = parsed.error;
+    ANALYZE_STATE.result = null;
+    renderTrainAnalyzePanel();
+    return;
+  }
+  const repMatch = findBestKrikorRepertoireMatch(parsed.moves, ANALYZE_STATE.userSide);
+  const { krikorNotes, tacticalAlerts } = detectKrikorTriggersAndTactics(parsed.moves, ANALYZE_STATE.userSide, repMatch);
+  ANALYZE_STATE.error = "";
+  ANALYZE_STATE.result = {
+    moves: parsed.moves,
+    fens: parsed.fens,
+    repMatch,
+    krikorNotes,
+    tacticalAlerts,
+  };
+  ANALYZE_STATE.step = Math.min(repMatch ? repMatch.matchedUserPly : parsed.moves.length, parsed.moves.length);
+  ANALYZE_STATE.flipped = ANALYZE_STATE.userSide === "b";
+  renderTrainAnalyzePanel();
+}
+
+function loadAnalyzeExample(idx) {
+  const ex = ANALYZE_EXAMPLES[idx];
+  if (!ex) return;
+  ANALYZE_STATE.userSide = ex.side;
+  runUserGameAnalysis(ex.pgn);
+}
+
+function setAnalyzeUserSide(side) {
+  ANALYZE_STATE.userSide = side;
+  ANALYZE_STATE.flipped = side === "b";
+  if (ANALYZE_STATE.result) {
+    runUserGameAnalysis();
+  } else {
+    renderTrainAnalyzePanel();
+  }
+}
+
+function stepAnalyzeBoard(delta) {
+  if (!ANALYZE_STATE.result) return;
+  const maxStep = ANALYZE_STATE.result.moves.length;
+  ANALYZE_STATE.step = Math.max(0, Math.min(maxStep, ANALYZE_STATE.step + delta));
+  renderTrainAnalyzePanel();
+}
+
+function setAnalyzeStep(step) {
+  if (!ANALYZE_STATE.result) return;
+  const maxStep = ANALYZE_STATE.result.moves.length;
+  ANALYZE_STATE.step = Math.max(0, Math.min(maxStep, step));
+  renderTrainAnalyzePanel();
+}
+
+function toggleAnalyzeFlip() {
+  ANALYZE_STATE.flipped = !ANALYZE_STATE.flipped;
+  renderTrainAnalyzePanel();
+}
+
+function noopAnalyzeSq() {}
+
+function renderTrainAnalyzePanel() {
+  const host = document.getElementById("trainAnalyzePanel");
+  if (!host) return;
+  const st = ANALYZE_STATE;
+
+  const examplesHtml = ANALYZE_EXAMPLES.map((ex, i) =>
+    `<button class="mini-action-btn" type="button" onclick="loadAnalyzeExample(${i})">${esc(ex.label)}</button>`
+  ).join("");
+
+  let resultHtml = "";
+  if (st.error) {
+    resultHtml = `<div class="puzzle-feedback wrong" role="alert">⚠️ ${esc(st.error)}</div>`;
+  } else if (st.result) {
+    const res = st.result;
+    const fenNow = res.fens[st.step] || res.fens[0];
+    const fenFinal = res.fens[res.fens.length - 1];
+    const board = new ChessJS.Chess(fenNow);
+    const boardSvg = renderInteractiveBoardSvg(board, st.flipped, null, [], [], 340, "noopAnalyzeSq");
+    const chesscomHref = "https://www.chess.com/analysis?fen=" + encodeURIComponent(fenFinal);
+    const pgnText = buildPgnMovetext(res.moves);
+    const rm = res.repMatch;
+
+    // Coincidência curta (menos de 4 meio-lances em comum): não mostra o
+    // plano/armadilha inteiros da linha, só onde a partida saiu do
+    // repertório e o que o Krikor jogaria ali -- um plano completo não faz
+    // sentido ainda para uma coincidência tão rasa.
+    const krikorRepHtml = rm && rm.common < 4 ? `
+      <p style="margin:0;font-size:13.5px;color:#E2E8F0">
+        ${rm.nextLineMove
+          ? `Você saiu do repertório do Krikor no lance <strong>${Math.ceil((rm.common + 1) / 2)}</strong>: ele jogaria <strong>${esc(rm.nextLineMove)}</strong> aqui (${esc(krikorLineShortName(rm.vs))}).`
+          : `Sua partida coincide com o início da linha do Krikor (${esc(krikorLineShortName(rm.vs))}), mas ainda é cedo para comparar com o plano completo.`}
+      </p>
+    ` : rm ? `
+      <p style="margin:0 0 6px;font-size:13.5px;color:#E2E8F0">
+        <strong>Linha mais próxima do Krikor (${esc(rm.seasonId.toUpperCase())}):</strong> ${esc(rm.vs)}
+        <span class="moves-code" style="margin-left:6px">${esc(rm.movesPt)}</span>
+      </p>
+      <p style="margin:0 0 6px;font-size:13px;color:#CBD5E1">
+        ${rm.nextLineMove
+          ? (rm.playedMove
+            ? `Sua partida passou pela posição do <strong>${rm.common}º</strong> meio-lance da linha do Krikor (seu lance ${Math.ceil(rm.matchedUserPly / 2)}${rm.matchedUserPly % 2 === 1 ? "." : "..."}). Na linha, a continuação seria <strong>${esc(rm.nextLineMove)}</strong>; você jogou <strong>${esc(rm.playedMove)}</strong>.`
+            : `Sua partida passou pela posição do <strong>${rm.common}º</strong> meio-lance da linha do Krikor; continuação do guia: <strong>${esc(rm.nextLineMove)}</strong>.`)
+          : `Sua partida seguiu integralmente os <strong>${rm.lineLen}</strong> meio-lances desta linha do repertório.`}
+      </p>
+      <p style="margin:0 0 4px;font-size:13px;color:#CBD5E1"><strong>Plano do Krikor:</strong> ${esc(rm.plan)}</p>
+      ${rm.trap ? `<p style="margin:0;font-size:12.5px;color:#FCD34D"><strong>Armadilha / atenção:</strong> ${esc(rm.trap)}</p>` : ""}
+    ` : `<p style="margin:0;font-size:13px;color:#CBD5E1">Abertura fora das linhas principais mapeadas no repertório do Krikor para o lado escolhido — aplique os princípios gerais abaixo.</p>`;
+
+    const movesHtml = res.moves.map((m, idx) => {
+      const numPrefix = m.color === "w" ? `${Math.ceil(m.ply / 2)}.` : (idx === 0 ? `${Math.ceil(m.ply / 2)}...` : "");
+      return `<button type="button" class="analyze-move-btn ${st.step === m.ply ? "active" : ""}" onclick="setAnalyzeStep(${m.ply})">${esc(numPrefix + m.sanPt)}</button>`;
+    }).join("");
+
+    const tacticsHtml = res.tacticalAlerts.length
+      ? `<ul style="margin:6px 0 8px;padding-left:18px;font-size:13px;color:#CBD5E1">${res.tacticalAlerts.map(a => `<li>${esc(a.text)}</li>`).join("")}</ul>`
+      : `<p style="margin:6px 0 8px;font-size:13px;color:#CBD5E1">Nenhum mate em 1 perdido ou permitido detectado.</p>`;
+
+    resultHtml = `
+      <div class="rep-body" style="margin-top:14px">
+        <div class="rep-board-col">
+          ${boardSvg}
+          <div class="board-ctrl-bar">
+            <button class="bctrl-btn" type="button" onclick="setAnalyzeStep(0)" ${st.step === 0 ? "disabled" : ""} title="Início">⏮</button>
+            <button class="bctrl-btn" type="button" onclick="stepAnalyzeBoard(-1)" ${st.step === 0 ? "disabled" : ""} title="Anterior">◀</button>
+            <button class="bctrl-btn" type="button" onclick="stepAnalyzeBoard(1)" ${st.step >= res.moves.length ? "disabled" : ""} title="Próximo">▶</button>
+            <button class="bctrl-btn" type="button" onclick="setAnalyzeStep(${res.moves.length})" ${st.step >= res.moves.length ? "disabled" : ""} title="Final">⏭</button>
+            <button class="bctrl-btn" type="button" onclick="toggleAnalyzeFlip()" title="Inverter tabuleiro">⇄</button>
+            <span class="bctrl-step">${st.step}/${res.moves.length}</span>
+          </div>
+          <div class="analyze-moves-list">${movesHtml}</div>
+        </div>
+        <div>
+          <div class="analyze-krikor-box">
+            <h3 style="margin:0 0 8px;font-size:15px;color:#4ADE80">💡 A ideia do Krikor em 1º lugar</h3>
+            ${krikorRepHtml}
+            <ul style="margin:8px 0 0;padding-left:18px;font-size:13px;color:#E2E8F0">
+              ${res.krikorNotes.map(n => `<li>${esc(n)}</li>`).join("")}
+            </ul>
+          </div>
+          <div class="analyze-engine-box">
+            <h4 style="margin:0 0 4px;font-size:14px;color:var(--muted)">🤖 Apoio do motor (outras saídas)</h4>
+            <p style="margin:0 0 6px;font-size:13px;color:#CBD5E1">Para a análise tática lance a lance, abra a posição final no Chess.com ou copie o PGN para colar na análise do Chess.com.</p>
+            ${tacticsHtml}
+            <div class="action-row">
+              <a class="chesscom-btn" href="${chesscomHref}" target="_blank" rel="noopener">♟️ Abrir posição final no Chess.com</a>
+              <button class="mini-action-btn" type="button" onclick="copyText('${esc(pgnText)}', '📋 PGN copiado!')">📋 Copiar PGN</button>
+              <button class="mini-action-btn" type="button" onclick="copyFen('${esc(fenNow)}')">📍 Copiar FEN (posição atual)</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  host.innerHTML = `
+    <div class="card">
+      <h2 style="margin:0 0 6px;font-size:18px">🔍 Analise sua partida</h2>
+      <p style="margin:0 0 10px;font-size:13.5px;color:#CBD5E1">
+        Cole seu PGN ou sequência de lances (em português como <code>1.e4 e5 2.Cf3 Cc6</code> ou em inglês).
+        Mostramos primeiro a ideia e os gatilhos do Krikor, e depois o apoio tático.
+      </p>
+      <div class="action-row" style="margin-bottom:8px">
+        <span style="font-size:12.5px;color:var(--muted);font-weight:700">Você jogou de:</span>
+        <button type="button" class="filter-pill ${st.userSide === "w" ? "active" : ""}" onclick="setAnalyzeUserSide('w')">♔ Brancas</button>
+        <button type="button" class="filter-pill ${st.userSide === "b" ? "active" : ""}" onclick="setAnalyzeUserSide('b')">♚ Pretas</button>
+        ${examplesHtml}
+      </div>
+      <textarea id="analyzePgnInput" class="analyze-textarea" placeholder="Ex.: 1.e4 e5 2.Cf3 Cc6 3.d4 exd4 4.Cxd4...">${esc(st.pgnText)}</textarea>
+      <div class="action-row" style="margin-top:8px">
+        <button type="button" class="btn btn-primary" onclick="runUserGameAnalysis()">🔍 Analisar partida</button>
+      </div>
+      ${resultHtml}
+    </div>
+  `;
 }
