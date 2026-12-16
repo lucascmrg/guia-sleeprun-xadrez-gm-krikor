@@ -1367,10 +1367,23 @@ function parseUserGameInput(raw) {
   return { ok: true, moves, fens };
 }
 
+// FEN sem os contadores de lance (campos 5/6 -- halfmove clock e fullmove
+// number): identifica a POSIÇÃO (tabuleiro + quem joga + roque + en passant),
+// não o texto do lance. Comparar por isso, em vez de texto de lance, é o que
+// permite pegar transposições (ex.: 1.Cf3 d5 2.d4 chega na mesma posição que
+// 1.d4 d5 2.Cf3, embora os lances sejam escritos diferente).
+function normPosition(fullFen) {
+  return String(fullFen || "").split(" ").slice(0, 4).join(" ");
+}
+
 function findBestKrikorRepertoireMatch(moves, userSide) {
   const repMap = DATA.repertoireBySeason || {};
   const boards = DATA.openingBoards || [];
   let best = null;
+
+  // Posição do usuário após cada lance (índice 0 = após o 1º lance, igual à
+  // indexação de "moves").
+  const userPositions = moves.map(m => normPosition(m.fenAfter));
 
   for (const [seasonId, list] of Object.entries(repMap)) {
     const targetSideLabel = userSide === "w" ? "Brancas" : "Pretas";
@@ -1378,14 +1391,22 @@ function findBestKrikorRepertoireMatch(moves, userSide) {
       if (r.side !== targetSideLabel) continue;
       const ob = boards[r.board_idx];
       if (!ob || !Array.isArray(ob.steps) || ob.steps.length < 2) continue;
-      const lineSans = ob.steps.slice(1).map(s => s.move).filter(Boolean);
+      // ob.steps[0] é a posição inicial ("Início"); os lances de verdade da
+      // linha começam em steps[1]. linePositions[i] = posição depois do
+      // (i+1)-ésimo lance da linha, alinhado com userPositions[i].
+      const lineSteps = ob.steps.slice(1);
+      const linePositions = lineSteps.map(s => normPosition(s.full_fen));
       let common = 0;
-      while (common < moves.length && common < lineSans.length && moves[common].sanEn === lineSans[common]) {
+      while (
+        common < userPositions.length &&
+        common < linePositions.length &&
+        userPositions[common] === linePositions[common]
+      ) {
         common++;
       }
       if (common < 2) continue;
       if (!best || common > best.common) {
-        const nextLineMove = lineSans[common] ? toPtSan(lineSans[common]) : null;
+        const nextLineLabel = lineSteps[common] ? lineSteps[common].label : null;
         const playedMove = moves[common] ? moves[common].sanPt : null;
         best = {
           seasonId,
@@ -1394,8 +1415,8 @@ function findBestKrikorRepertoireMatch(moves, userSide) {
           trap: r.trap,
           movesPt: toPtSan(r.moves || ""),
           common,
-          lineLen: lineSans.length,
-          nextLineMove,
+          lineLen: linePositions.length,
+          nextLineMove: nextLineLabel,
           playedMove,
           deviatedByUser: moves[common] ? moves[common].color === userSide : false,
         };
@@ -1411,11 +1432,53 @@ function detectKrikorTriggersAndTactics(moves, userSide) {
   const PIECE_VAL = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 99 };
   const PIECE_NAME_PT = { p: "peão", n: "cavalo", b: "bispo", r: "torre", q: "dama" };
 
+  function movePrefix(m) {
+    return `Lance ${Math.ceil(m.ply / 2)}${m.color === "w" ? "." : "..."}`;
+  }
+
+  // Mate em 1 disponível para quem tem a vez na posição `fen` (null se não
+  // houver nenhum). Usado tanto para "o usuário deixou passar um mate em 1"
+  // (fenBefore do lance do usuário) quanto para "o lance do usuário permitiu
+  // mate em 1 do adversário" (fenAfter do lance do usuário).
+  function findMateIn1(fen) {
+    const board = new ChessJS.Chess(fen);
+    for (const cand of board.moves({ verbose: true })) {
+      const t = new ChessJS.Chess(fen);
+      t.move(cand);
+      const isMate = typeof t.isCheckmate === "function" ? t.isCheckmate() : t.in_checkmate();
+      if (isMate) return cand;
+    }
+    return null;
+  }
+
+  // Melhor ganho de material disponível para quem tem a vez em `fen`, com
+  // checagem de troca simples: captura, depois verifica se o outro lado tem
+  // como recapturar na MESMA casa. Sem recaptura -> peça/peão "de graça"
+  // (ganho = valor cheio da peça capturada). Com recaptura -> desconta o
+  // valor da peça que capturou (ela também cai na resposta).
+  function bestCaptureGain(fen) {
+    const board = new ChessJS.Chess(fen);
+    let best = null;
+    for (const cap of board.moves({ verbose: true }).filter(cm => cm.captured)) {
+      const gained = PIECE_VAL[cap.captured] || 0;
+      const t = new ChessJS.Chess(fen);
+      t.move(cap);
+      const canRecapture = t.moves({ verbose: true }).some(r => r.captured && r.to === cap.to);
+      const net = canRecapture ? gained - (PIECE_VAL[cap.piece] || 0) : gained;
+      if (net >= 1 && (!best || net > best.net)) {
+        best = { move: cap, net, capturedPiece: cap.captured, free: !canRecapture };
+      }
+    }
+    return best;
+  }
+
   let castledPly = null;
   let earlyQueenPly = null;
   let fPawnMovedBeforeCastle = null;
+  let lastMove = null;
 
   for (const m of moves) {
+    lastMove = m;
     if (m.color !== userSide) continue;
     if (m.sanEn === "O-O" || m.sanEn === "O-O-O") {
       if (castledPly === null) castledPly = m.ply;
@@ -1427,43 +1490,58 @@ function detectKrikorTriggersAndTactics(moves, userSide) {
       fPawnMovedBeforeCastle = m;
     }
 
-    // Apoio tatico 1-ply (Stockfish/tatica local via chess.js)
-    const beforeBoard = new ChessJS.Chess(m.fenBefore);
-    const legalBefore = beforeBoard.moves({ verbose: true });
-    let mateMove = null;
-    for (const cand of legalBefore) {
-      const t = new ChessJS.Chess(m.fenBefore);
-      t.move(cand);
-      const isMate = typeof t.isCheckmate === "function" ? t.isCheckmate() : t.in_checkmate();
-      if (isMate) { mateMove = cand.san; break; }
+    // (c) Antes do lance: o usuário deixou passar um mate em 1 ou uma
+    // captura que ganhava material (jogou outra coisa em vez disso)?
+    const missedMate = findMateIn1(m.fenBefore);
+    if (missedMate && missedMate.san !== m.sanEn) {
+      tacticalAlerts.push({
+        ply: m.ply,
+        kind: "missed-mate",
+        text: `${movePrefix(m)} ${m.sanPt}: havia xeque-mate em 1 com ${toPtSan(missedMate.san)}.`,
+      });
+    } else {
+      const missedCap = bestCaptureGain(m.fenBefore);
+      if (missedCap && missedCap.move.san !== m.sanEn) {
+        const pName = PIECE_NAME_PT[missedCap.capturedPiece] || "peça";
+        tacticalAlerts.push({
+          ply: m.ply,
+          kind: "missed-capture",
+          text: `${movePrefix(m)} ${m.sanPt}: havia ${toPtSan(missedCap.move.san)}, ganhando ${pName}${missedCap.free ? " de graça" : ""}.`,
+        });
+      }
     }
-    if (mateMove && mateMove !== m.sanEn) {
+
+    // (b) Depois do lance: o usuário permitiu mate em 1 ou deixou
+    // peça/peão capturável de graça (ou com ganho de material) para o
+    // adversário na resposta?
+    const allowedMate = findMateIn1(m.fenAfter);
+    if (allowedMate) {
       tacticalAlerts.push({
         ply: m.ply,
         kind: "mate",
-        text: `Lance ${Math.ceil(m.ply / 2)}${m.color === "w" ? "." : "..."} ${m.sanPt}: havia xeque-mate em 1 com ${toPtSan(mateMove)}.`,
+        text: `${movePrefix(m)} ${m.sanPt}: permite xeque-mate em 1 do adversário com ${toPtSan(allowedMate.san)}.`,
       });
-    }
-
-    const afterBoard = new ChessJS.Chess(m.fenAfter);
-    const oppMoves = afterBoard.moves({ verbose: true }).filter(om => om.captured);
-    let worstLoss = 0;
-    let worstCap = null;
-    for (const om of oppMoves) {
-      const capVal = PIECE_VAL[om.captured] || 0;
-      const attVal = PIECE_VAL[om.piece] || 0;
-      if (capVal > attVal && capVal >= 3) {
-        const gain = capVal - attVal;
-        if (gain > worstLoss) { worstLoss = gain; worstCap = om; }
+    } else {
+      const hang = bestCaptureGain(m.fenAfter);
+      if (hang) {
+        const pName = PIECE_NAME_PT[hang.capturedPiece] || "peça";
+        tacticalAlerts.push({
+          ply: m.ply,
+          kind: "hang",
+          text: `${movePrefix(m)} ${m.sanPt}: deixa ${pName} capturável${hang.free ? " de graça" : " com ganho de material"} (${toPtSan(hang.move.san)}).`,
+        });
       }
     }
-    if (worstCap) {
-      const pName = PIECE_NAME_PT[worstCap.captured] || "peça";
-      tacticalAlerts.push({
-        ply: m.ply,
-        kind: "hang",
-        text: `Lance ${Math.ceil(m.ply / 2)}${m.color === "w" ? "." : "..."} ${m.sanPt}: deixou ${pName} em ${worstCap.to} vulnerável a ${toPtSan(worstCap.san)}.`,
-      });
+  }
+
+  // (a) Fim de jogo, independente do lado escolhido pelo usuário: diz se
+  // houve xeque-mate e quem o aplicou.
+  if (lastMove) {
+    const endBoard = new ChessJS.Chess(lastMove.fenAfter);
+    const isMate = typeof endBoard.isCheckmate === "function" ? endBoard.isCheckmate() : endBoard.in_checkmate();
+    if (isMate) {
+      const winnerLabel = lastMove.color === "w" ? "Brancas" : "Pretas";
+      krikorNotes.unshift(`Fim de jogo: xeque-mate aplicado pelas ${winnerLabel} no ${movePrefix(lastMove).toLowerCase()}${lastMove.sanPt}.`);
     }
   }
 
