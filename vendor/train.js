@@ -1447,13 +1447,27 @@ function findBestKrikorRepertoireMatch(moves, userSide) {
 // ignorando a resposta do adversário) e falsos positivos em trocas normais
 // (ex.: capturas simétricas, roque, lances de teoria do próprio repertório
 // do Krikor). Para tática lance a lance de verdade, a UI manda abrir a
-// partida no Chess.com ou no Lichess -- ver renderTrainAnalyzePanel().
+// partida no Chess.com -- ver renderTrainAnalyzePanel().
 function detectKrikorTriggersAndTactics(moves, userSide, repMatch) {
   const krikorNotes = [];
   const tacticalAlerts = [];
 
   function movePrefix(m) {
     return `Lance ${Math.ceil(m.ply / 2)}${m.color === "w" ? "." : "..."}`;
+  }
+
+  // Um lance "fora da linha casada" ainda pode ser o próprio plano do
+  // Krikor descrito em PROSA no plan/trap (não materializado como passo do
+  // diagrama) -- ex.: "Contra 3.Cxe5: sempre 3...d6! (e 5...De7 contra
+  // 5.De2)" na Defesa Russa. Nesse caso o SAN do lance aparece literalmente
+  // no texto do plano/armadilha da linha casada, e o gatilho não deve
+  // disparar.
+  function movePartOfPlan(sanPt, rm) {
+    if (!rm) return false;
+    const txt = `${rm.plan || ""} ${rm.trap || ""}`;
+    const escaped = sanPt.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp("(^|[^A-Za-zÀ-ÿ0-9])" + escaped + "([^A-Za-zÀ-ÿ0-9]|$)");
+    return re.test(txt);
   }
 
   // Mate em 1 disponível para quem tem a vez na posição `fen` (null se não
@@ -1481,6 +1495,7 @@ function detectKrikorTriggersAndTactics(moves, userSide, repMatch) {
   const matchedUserPly = repMatch ? repMatch.matchedUserPly : 0;
 
   let castledPly = null;
+  let castledType = null; // "short" | "long"
   let earlyQueenPly = null;
   let fPawnMovedBeforeCastle = null;
   let lastMove = null;
@@ -1489,9 +1504,12 @@ function detectKrikorTriggersAndTactics(moves, userSide, repMatch) {
     lastMove = m;
     if (m.color !== userSide) continue;
     if (m.sanEn === "O-O" || m.sanEn === "O-O-O") {
-      if (castledPly === null) castledPly = m.ply;
+      if (castledPly === null) {
+        castledPly = m.ply;
+        castledType = m.sanEn === "O-O" ? "short" : "long";
+      }
     }
-    if (m.ply > matchedUserPly) {
+    if (m.ply > matchedUserPly && !movePartOfPlan(m.sanPt, repMatch)) {
       if (m.piece === "q" && m.ply <= 10 && earlyQueenPly === null) {
         earlyQueenPly = m.ply;
       }
@@ -1539,7 +1557,7 @@ function detectKrikorTriggersAndTactics(moves, userSide, repMatch) {
   if (earlyQueenPly !== null) {
     krikorNotes.push(`Atenção: dama movida cedo (${Math.ceil(earlyQueenPly / 2)}º lance), fora da linha do repertório mapeada — cuidado para não perder tempos fugindo de peças menores.`);
   }
-  if (fPawnMovedBeforeCastle !== null) {
+  if (fPawnMovedBeforeCastle !== null && castledType !== "long") {
     krikorNotes.push(`Atenção: avanço do peão de f (${fPawnMovedBeforeCastle.sanPt}) antes do roque, fora da linha do repertório mapeada — enfraquece a diagonal do rei.`);
   }
   if (!krikorNotes.length) {
@@ -1547,6 +1565,27 @@ function detectKrikorTriggersAndTactics(moves, userSide, repMatch) {
   }
 
   return { krikorNotes, tacticalAlerts: tacticalAlerts.slice(0, 6) };
+}
+
+// "1...e5 → Abertura Escocesa" -> "Abertura Escocesa" (nome curto da linha,
+// sem o lado do adversário, para a mensagem de coincidência curta).
+function krikorLineShortName(vs) {
+  const txt = String(vs || "");
+  const idx = txt.lastIndexOf("→");
+  return idx === -1 ? txt.trim() : txt.slice(idx + 1).trim();
+}
+
+// PGN padrão (notação em inglês, a que o Chess.com espera ao colar na
+// análise) a partir dos lances já parseados -- usado só para o botão
+// "Copiar PGN" do apoio do motor.
+function buildPgnMovetext(moves) {
+  const parts = [];
+  for (const m of moves) {
+    if (m.color === "w") parts.push(`${Math.ceil(m.ply / 2)}.${m.sanEn}`);
+    else if (parts.length === 0) parts.push(`${Math.ceil(m.ply / 2)}...${m.sanEn}`);
+    else parts.push(m.sanEn);
+  }
+  return parts.join(" ");
 }
 
 function runUserGameAnalysis(overridePgn = null) {
@@ -1631,13 +1670,24 @@ function renderTrainAnalyzePanel() {
   } else if (st.result) {
     const res = st.result;
     const fenNow = res.fens[st.step] || res.fens[0];
+    const fenFinal = res.fens[res.fens.length - 1];
     const board = new ChessJS.Chess(fenNow);
     const boardSvg = renderInteractiveBoardSvg(board, st.flipped, null, [], [], 340, "noopAnalyzeSq");
-    const chesscomHref = "https://www.chess.com/analysis?fen=" + encodeURIComponent(fenNow);
-    const lichessHref = "https://lichess.org/analysis?fen=" + encodeURIComponent(fenNow);
+    const chesscomHref = "https://www.chess.com/analysis?fen=" + encodeURIComponent(fenFinal);
+    const pgnText = buildPgnMovetext(res.moves);
     const rm = res.repMatch;
 
-    const krikorRepHtml = rm ? `
+    // Coincidência curta (menos de 4 meio-lances em comum): não mostra o
+    // plano/armadilha inteiros da linha, só onde a partida saiu do
+    // repertório e o que o Krikor jogaria ali -- um plano completo não faz
+    // sentido ainda para uma coincidência tão rasa.
+    const krikorRepHtml = rm && rm.common < 4 ? `
+      <p style="margin:0;font-size:13.5px;color:#E2E8F0">
+        ${rm.nextLineMove
+          ? `Você saiu do repertório do Krikor no lance <strong>${Math.ceil((rm.common + 1) / 2)}</strong>: ele jogaria <strong>${esc(rm.nextLineMove)}</strong> aqui (${esc(krikorLineShortName(rm.vs))}).`
+          : `Sua partida coincide com o início da linha do Krikor (${esc(krikorLineShortName(rm.vs))}), mas ainda é cedo para comparar com o plano completo.`}
+      </p>
+    ` : rm ? `
       <p style="margin:0 0 6px;font-size:13.5px;color:#E2E8F0">
         <strong>Linha mais próxima do Krikor (${esc(rm.seasonId.toUpperCase())}):</strong> ${esc(rm.vs)}
         <span class="moves-code" style="margin-left:6px">${esc(rm.movesPt)}</span>
@@ -1686,12 +1736,12 @@ function renderTrainAnalyzePanel() {
           </div>
           <div class="analyze-engine-box">
             <h4 style="margin:0 0 4px;font-size:14px;color:var(--muted)">🤖 Apoio do motor (outras saídas)</h4>
-            <p style="margin:0 0 6px;font-size:13px;color:#CBD5E1">Para a análise tática lance a lance, abra a partida no Chess.com ou no Lichess.</p>
+            <p style="margin:0 0 6px;font-size:13px;color:#CBD5E1">Para a análise tática lance a lance, abra a posição final no Chess.com ou copie o PGN para colar na análise do Chess.com.</p>
             ${tacticsHtml}
             <div class="action-row">
-              <a class="chesscom-btn" href="${chesscomHref}" target="_blank" rel="noopener">♟️ Abrir posição atual no Chess.com</a>
-              <a class="chesscom-btn" href="${lichessHref}" target="_blank" rel="noopener">♞ Abrir posição atual no Lichess</a>
-              <button class="mini-action-btn" type="button" onclick="copyFen('${esc(fenNow)}')">📋 Copiar FEN</button>
+              <a class="chesscom-btn" href="${chesscomHref}" target="_blank" rel="noopener">♟️ Abrir posição final no Chess.com</a>
+              <button class="mini-action-btn" type="button" onclick="copyText('${esc(pgnText)}', '📋 PGN copiado!')">📋 Copiar PGN</button>
+              <button class="mini-action-btn" type="button" onclick="copyFen('${esc(fenNow)}')">📍 Copiar FEN (posição atual)</button>
             </div>
           </div>
         </div>
