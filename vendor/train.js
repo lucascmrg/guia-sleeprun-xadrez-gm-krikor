@@ -1561,7 +1561,16 @@ function detectKrikorTriggersAndTactics(moves, userSide, repMatch) {
     krikorNotes.push(`Atenção: avanço do peão de f (${fPawnMovedBeforeCastle.sanPt}) antes do roque, fora da linha do repertório mapeada — enfraquece a diagonal do rei.`);
   }
   if (!krikorNotes.length) {
-    krikorNotes.push("Desenvolvimento disciplinado sem alertas estruturais óbvios — confira o plano da abertura acima e os lances críticos no tabuleiro.");
+    // "confira o plano acima" só faz sentido quando o bloco de plano/
+    // armadilha de fato aparece na tela -- com coincidência curta
+    // (common < 4), renderTrainAnalyzePanel() mostra só a frase "você saiu
+    // do repertório...", sem plano nenhum, então essa nota não pode citá-lo.
+    const hasPlanShown = Boolean(repMatch) && repMatch.common >= 4;
+    krikorNotes.push(
+      hasPlanShown
+        ? "Desenvolvimento disciplinado sem alertas estruturais óbvios — confira o plano da abertura acima e os lances críticos no tabuleiro."
+        : "Desenvolvimento disciplinado sem alertas estruturais óbvios — confira os lances críticos no tabuleiro."
+    );
   }
 
   return { krikorNotes, tacticalAlerts: tacticalAlerts.slice(0, 6) };
