@@ -94,12 +94,6 @@ input:focus-visible,
 .btn-primary:hover { background: #4ADE80; text-decoration: none; }
 .btn-ghost { background: var(--card); color: var(--text); border-color: var(--border); }
 .btn-ghost:hover { background: var(--card-hover); border-color: #3B4E73; text-decoration: none; }
-.btn-install {
-  background: rgba(245,158,11,0.14);
-  color: #FCD34D;
-  border-color: rgba(245,158,11,0.42);
-}
-.btn-install:hover { background: rgba(245,158,11,0.24); }
 
 /* Rating Picker Bar */
 .rating-picker {
@@ -799,7 +793,6 @@ footer {
     <div class="hero-actions">
       <a class="btn btn-primary" href="https://www.youtube.com/playlist?list=PLAfuxKJO2K3hrVB4usrsspm9dx1gGByWi" target="_blank" rel="noopener">▶ Playlist Oficial no YouTube</a>
       <button class="btn btn-ghost" onclick="switchTab('episodes')">🔎 Buscar nos Vídeos</button>
-      <button class="btn btn-install" id="installAppBtn" style="display:none">📲 Instalar App</button>
     </div>
 
     <div class="rating-picker">
@@ -1006,7 +999,6 @@ let currentSideFilter = "ALL";
 let currentEpBandFilter = "ALL";
 let allTriggersOpen = false;
 let toastTimer = null;
-let deferredInstallPrompt = null;
 const SWIPE_STATE = {};
 
 function normSearch(str) {
@@ -2935,33 +2927,6 @@ if (homeFab) {
 }
 
 window.addEventListener("hashchange", () => applyHashRoute(false));
-
-// PWA Install button (instalar na tela inicial continua funcionando sem service worker)
-const installBtn = document.getElementById("installAppBtn");
-window.addEventListener("beforeinstallprompt", ev => {
-  ev.preventDefault();
-  deferredInstallPrompt = ev;
-  if (installBtn) installBtn.style.display = "inline-flex";
-});
-if (installBtn) {
-  installBtn.addEventListener("click", async () => {
-    if (!deferredInstallPrompt) return;
-    deferredInstallPrompt.prompt();
-    try {
-      const choice = await deferredInstallPrompt.userChoice;
-      if (choice && choice.outcome === "accepted") {
-        showToast("📲 App instalado na tela inicial!");
-      }
-    } catch {
-      // ignore
-    }
-    deferredInstallPrompt = null;
-    installBtn.style.display = "none";
-  });
-}
-window.addEventListener("appinstalled", () => {
-  if (installBtn) installBtn.style.display = "none";
-});
 
 /* ===================== TREINAR: carregamento sob demanda ===================== */
 /* Fase 3 (tabuleiro interativo/puzzle/repertório) e Fase 4 (revisão espaçada)
